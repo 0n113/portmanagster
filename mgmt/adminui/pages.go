@@ -40,6 +40,7 @@ var templateFuncs = template.FuncMap{
 			{navGroups, "/groups"},
 			{navTokens, "/tokens"},
 			{navBlocks, "/blocks"},
+			{navBackups, "/backups"},
 			{navAudit, "/audit"},
 		}
 	},
@@ -51,6 +52,7 @@ var templateFuncs = template.FuncMap{
 	},
 	"ago":        ago,
 	"alertTable": newAlertTable,
+	"backupList": func(st *server.BackupState) []*server.BackupState { return []*server.BackupState{st} },
 	"duration":   shortDuration,
 	"splitLists": func(lists string) []string {
 		if lists == "" {
@@ -326,6 +328,8 @@ type computerData struct {
 	BlockSummary bool
 	Blocks       []*server.BlockRow
 	Alerts       []*server.Alert
+	// Backup is the backup state, nil if the group has no backup agents.
+	Backup *server.BackupState
 }
 
 func (ui *UI) handleComputer(w http.ResponseWriter, r *http.Request) {
@@ -351,6 +355,11 @@ func (ui *UI) handleComputer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.Alerts, err = ui.openAlerts(server.AlertFilter{Computer: c.ID})
+	if err != nil {
+		ui.internalError(w, "computer", err)
+		return
+	}
+	data.Backup, err = ui.computerBackup(c)
 	if err != nil {
 		ui.internalError(w, "computer", err)
 		return

@@ -43,9 +43,9 @@ func (db *Database) Blocked(ctx context.Context, since, until time.Time, limit i
 		orm.WithNamedArgs(map[string]any{
 			":block": int(network.VerdictBlock),
 			":drop":  int(network.VerdictDrop),
-			":since": since.UTC().Format(orm.SqliteTimeFormat),
-			":until": until.UTC().Format(orm.SqliteTimeFormat),
-			":limit": limit,
+			argSince: since.UTC().Format(orm.SqliteTimeFormat),
+			argUntil: until.UTC().Format(orm.SqliteTimeFormat),
+			argLimit: limit,
 		}),
 		orm.WithResult(&rows),
 	)

@@ -153,6 +153,9 @@ portmanagster-server group list
 portmanagster-server group delete office    # only without computers; deletes its unused tokens
 portmanagster-server group block-summary office on   # opt-in, see "Block summaries"
 portmanagster-server group silent-after office 2h    # silent alert after 2h without contact (default 24h, 0 = off)
+portmanagster-server group backup-apps office restic ssh@backup.example.lan   # see "Backup state"; --clear removes them
+portmanagster-server group backup-after office 48h   # backup alert after 48h without a backup contact (default, 0 = off)
+portmanagster-server backups [--group office]
 
 # App profiles of a group (profile exports from `portmaster-core profile export`), e.g. the
 # backup agent rules from integrations/backup-agents; replaces the previous ones.
@@ -367,6 +370,26 @@ With the summary the client also sends the apps that had allowed connections in 
 executable path, no path. The server keeps them per computer for the new app alert; they are
 not part of the stored report.
 
+### Backup state
+
+Backups are made by restic, Borg, UrBackup and the like; the Portmaster sees when their agent
+connects to its server. A group lists its backup agents (`group backup-apps`, or the group
+page): the app name as the Portmaster shows it (case does not matter), optionally with `@` and the domain or IP of
+the backup server, e.g. `restic`, `UrBackup Client` or `ssh@backup.example.lan` (Borg
+connects through ssh, so without the target every ssh connection would count). The list is
+part of the policy; with offline signing it applies after the next signed publish.
+
+With every report the computers send, per agent, the last allowed connection since the
+previous report (DNS queries do not count): the time, the domain or IP and the number of
+connections, nothing else. `manage status` on the computer shows `backupApps`. The server keeps
+the latest per computer and agent; `backups` and the page "Backups" show them, the computer
+page its own. A computer whose agents had no connection for `group backup-after` (default 48h;
+counted from the enrollment if there never was one) raises the `backup` alert.
+
+A connection proves that the agent reached its server, not that the backup is complete or can
+be restored; check that with the backup tool itself. The firewall rules for the agents are in
+[integrations/backup-agents](../integrations/backup-agents/README.md).
+
 ### Alerts and webhook
 
 The server raises alerts from the reports, the block summaries and a check of the last contact
@@ -384,6 +407,7 @@ every 5 minutes:
 | `certificate` | warning | the client certificate ends within 30 days (a sixth of a shorter validity) and was not renewed | resolved after a renewal |
 | `malware` | critical | a block summary entry has the list category `MAL`; one alert per app and target, counting the blocked connections | acknowledged by an admin |
 | `denials` | warning | the blocked connections of one app on one computer in the current hour pass the threshold of the group (`group denial-alert`, default 500, 0 = off; needs the block summary); at most one per app and hour, with the number of targets and the most blocked one | acknowledged by an admin |
+| `backup` | warning | none of the backup agents of the group had a connection for `group backup-after` (default 48h, 0 = off), see "Backup state" | resolved after a connection |
 | `new-app` | info | an app not seen before on the computer had allowed connections (needs the block summary; no alerts in the first 24 hours after the first app list, which only holds the apps that happened to be used) | acknowledged by an admin |
 
 Alerts are `new`, `acknowledged` or `resolved`. A condition alert keeps one open alert per
@@ -396,7 +420,7 @@ acknowledged malware and new app alerts are deleted after `serve --alert-retenti
 The dashboard shows the number of new and critical alerts and the latest open ones; the page
 "Alerts" lists them with filters (state, level and above, kind, group, computer) and buttons to
 acknowledge; the computer and group pages show their open alerts; the group page sets the
-silent and the denials threshold. `portmanagster-server alerts` and `alert ack` do the same on the command
+silent, the denials and the backup threshold. `portmanagster-server alerts` and `alert ack` do the same on the command
 line.
 
 With `serve --alert-webhook URL` the server posts every raised and resolved alert as JSON,

@@ -51,7 +51,9 @@ portmanagster will support them where the firewall is involved:
 - Done: profiles that let only the backup agent (restic, Borg, UrBackup) reach the backup
   server (`integrations/backup-agents/`), and `portmaster_app_rules` in the Ansible role to set
   them per computer.
-- Optionally, the backup state of each computer in the central view (step 4).
+- Done: the backup state of each computer in the central view of the management server: the
+  last connection of the backup agents per computer, with an alert when there was none for a
+  time (`group backup-apps`, `group backup-after`, page "Backups").
 
 ## Step 4: own management server and agent
 

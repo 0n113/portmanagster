@@ -8,6 +8,10 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Backup state on the management server: a group lists its backup agents (`group
+  backup-apps office restic ssh@backup.lan`, also on the group page); the computers report the
+  last allowed connection of each agent, the server shows it (`backups`, page "Backups", computer
+  page) and raises the `backup` alert after `group backup-after` (default 48h) without one.
 - Management server: the `denials` alert when one app on one computer has more blocked
   connections within an hour than the threshold of its group (`group denial-alert`, default
   500, also on the group page of the admin UI; needs the block summary), and alerts to syslog

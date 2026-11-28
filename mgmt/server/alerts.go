@@ -28,6 +28,7 @@ const (
 	AlertMalware      = "malware"
 	AlertNewApp       = "new-app"
 	AlertDenials      = "denials"
+	AlertBackup       = "backup"
 )
 
 // Levels of alerts, from low to high.
@@ -91,12 +92,15 @@ var (
 )
 
 // conditionKinds are the alerts resolved when their condition ends.
-var conditionKinds = []string{AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden, AlertClock, AlertCert}
+var conditionKinds = []string{
+	AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden, AlertClock, AlertCert,
+	AlertBackup,
+}
 
 // AlertKinds are all kinds of alerts, for filters.
 var AlertKinds = []string{
 	AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden,
-	AlertClock, AlertCert, AlertMalware, AlertNewApp, AlertDenials,
+	AlertClock, AlertCert, AlertMalware, AlertNewApp, AlertDenials, AlertBackup,
 }
 
 // AlertStates are the state filters of AlertFilter.
@@ -526,8 +530,9 @@ func (s *Store) Apps(computer string) ([]*KnownApp, error) {
 }
 
 // CheckSilent raises the silent alerts of the computers without contact for
-// the threshold of their group and resolves the others. Revoked computers
-// get their condition alerts resolved.
+// the threshold of their group and the backup alerts of the ones without a
+// backup contact, and resolves the others. Revoked computers get their
+// condition alerts resolved.
 func (s *Store) CheckSilent(now time.Time) (events []AlertEvent, err error) {
 	computers, err := s.Computers()
 	if err != nil {
@@ -537,9 +542,9 @@ func (s *Store) CheckSilent(now time.Time) (events []AlertEvent, err error) {
 	if err != nil {
 		return nil, err
 	}
-	thresholds := make(map[string]time.Duration, len(groups))
+	byName := make(map[string]*Group, len(groups))
 	for _, g := range groups {
-		thresholds[g.Name] = g.SilentAfter
+		byName[g.Name] = g
 	}
 
 	s.mu.Lock()
@@ -554,12 +559,24 @@ func (s *Store) CheckSilent(now time.Time) (events []AlertEvent, err error) {
 			events = append(events, resolved...)
 			continue
 		}
-		limit := thresholds[c.Group]
+		g := byName[c.Group]
+		var limit time.Duration
+		if g != nil {
+			limit = g.SilentAfter
+		}
 		last := LastContact(c)
 		silent := limit > 0 && now.Sub(last) > limit
 		msg := fmt.Sprintf("No contact since %s (%s).", last.UTC().Format("2006-01-02 15:04 MST"),
 			now.Sub(last).Truncate(time.Minute))
 		events, err = s.condition(events, silent, c.ID, AlertSilent, LevelWarning, msg, now)
+		if err != nil {
+			return nil, err
+		}
+		err = s.pruneBackups(c, g)
+		if err != nil {
+			return nil, err
+		}
+		events, err = s.checkBackupAlert(events, c, g, now)
 		if err != nil {
 			return nil, err
 		}

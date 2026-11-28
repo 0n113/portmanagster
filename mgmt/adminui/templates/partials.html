@@ -49,3 +49,19 @@
 </form>
 {{end}}
 {{end}}
+
+{{define "backuptable"}}
+<div class="table-wrap"><table>
+  <thead><tr><th>Computer</th><th>State</th><th>Last contact</th><th>Backup agents</th></tr></thead>
+  <tbody>
+  {{range .}}
+  <tr>
+    <td><a href="/computers/{{.Computer | pathEscape}}">{{or .Hostname .Computer}}</a><br><span class="hint">{{.Group}}</span></td>
+    <td>{{if .Due}}<span class="badge warning">due</span>{{else}}<span class="badge current">ok</span>{{end}}</td>
+    <td class="nowrap">{{datetime .Last}}</td>
+    <td>{{range .Contacts}}<code>{{.Entry}}</code>: {{if .Last.IsZero}}no connection yet{{else}}{{datetime .Last}} to {{.Target}} ({{.Count}} connections){{end}}<br>{{end}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{end}}
