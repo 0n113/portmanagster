@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/safing/jess"
@@ -57,6 +59,9 @@ type Policy struct {
 	// BlockSummary asks the client to add a summary of its blocked
 	// connections to every report (opt-in per group).
 	BlockSummary bool `json:"blockSummary,omitempty"`
+	// BackupApps asks the client to report the last allowed connection of
+	// these backup agents (see Backup); entries are "APP" or "APP@TARGET".
+	BackupApps []string `json:"backupApps,omitempty"`
 
 	// Signed is a group policy signed with the offline key (see
 	// GroupPolicy). When it is set, the content fields above are empty
@@ -272,6 +277,9 @@ type Report struct {
 	// Apps lists the apps that had allowed connections in the same time,
 	// sent together with the block summary; at most MaxApps entries.
 	Apps []App `json:"apps,omitempty"`
+	// Backups are the last connections of the backup agents of the policy
+	// since the last report; only entries with a connection.
+	Backups []Backup `json:"backups,omitempty"`
 	// PolicyKeyFP and NextPolicyKeyFP are the fingerprints of the pinned
 	// policy key and of the next one the client knows, so that the server
 	// can tell when all computers are ready for a key rotation.
@@ -309,4 +317,58 @@ type Block struct {
 	// Inbound is set for blocked incoming connections.
 	Inbound bool `json:"inbound,omitempty"`
 	Count   int  `json:"count"`
+}
+
+// MaxBackupApps is the maximum number of backup agents of a policy.
+const MaxBackupApps = 20
+
+// ErrBadBackupApp is returned for an invalid backup agent entry.
+var ErrBadBackupApp = errors.New(`invalid backup agent: use the app name as shown in the Portmaster, optionally with "@" and the domain or IP of the backup server`)
+
+// Backup is the last allowed connection of a backup agent.
+type Backup struct {
+	// Entry is the backup agent entry of the policy, e.g. "restic" or
+	// "ssh@backup.example.lan".
+	Entry string `json:"entry"`
+	// Target is the domain, or the IP address if there is no domain.
+	Target string    `json:"target"`
+	Last   time.Time `json:"last"`
+	// Count is the number of allowed connections since the last report.
+	Count int `json:"count"`
+}
+
+// CheckBackupApps checks backup agent entries: "APP" or "APP@TARGET",
+// without duplicates.
+func CheckBackupApps(entries []string) error {
+	if len(entries) > MaxBackupApps {
+		return fmt.Errorf("%w: at most %d", ErrBadBackupApp, MaxBackupApps)
+	}
+	for i, e := range entries {
+		app, target, _ := SplitBackupApp(e)
+		if app == "" || len(e) > 255 || strings.ContainsAny(e, "\t\r\n") || strings.Count(e, "@") > 1 ||
+			strings.Contains(e, "@") && target == "" || strings.ContainsAny(target, " /") {
+			return fmt.Errorf("%w: %q", ErrBadBackupApp, e)
+		}
+		if slices.Contains(entries[:i], e) {
+			return fmt.Errorf("%w: %q twice", ErrBadBackupApp, e)
+		}
+	}
+	return nil
+}
+
+// SplitBackupApp splits an entry into the app name and the target; ok is
+// false without a target.
+func SplitBackupApp(entry string) (app, target string, ok bool) {
+	i := strings.LastIndex(entry, "@")
+	if i < 0 {
+		return strings.TrimSpace(entry), "", false
+	}
+	return strings.TrimSpace(entry[:i]), strings.ToLower(strings.TrimSuffix(strings.TrimSpace(entry[i+1:]), ".")), true
+}
+
+// MatchBackupTarget tells whether a connection to the domain or IP matches
+// the target of an entry: the same IP, the same domain or a subdomain.
+func MatchBackupTarget(target, domain, ip string) bool {
+	domain = strings.ToLower(strings.TrimSuffix(domain, "."))
+	return ip == target || domain == target || strings.HasSuffix(domain, "."+target)
 }

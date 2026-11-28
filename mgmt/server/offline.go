@@ -139,6 +139,7 @@ func ExportGroup(g *Group) *policy.GroupPolicy {
 		Rules:        g.Rules,
 		Profiles:     g.Profiles,
 		BlockSummary: g.BlockSummary,
+		BackupApps:   g.BackupApps,
 		Previous:     g.SignedVersion,
 	}
 }

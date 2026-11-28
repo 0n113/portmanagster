@@ -321,6 +321,9 @@ func printGroupPolicy(w io.Writer, gp *policy.GroupPolicy) {
 		state = "on (the computers send summaries of blocked connections and their app list)"
 	}
 	_, _ = fmt.Fprintf(w, "Block summary: %s\n", state)
+	if len(gp.BackupApps) > 0 {
+		_, _ = fmt.Fprintf(w, "Backup agents (the computers send their last connection): %s\n", strings.Join(gp.BackupApps, ", "))
+	}
 }
 
 // confirm asks a yes/no question; it refuses without a terminal, so that

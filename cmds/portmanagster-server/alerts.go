@@ -30,6 +30,7 @@ var (
 	errBadAlertID  = errors.New("invalid alert ID")
 	errBadCount    = errors.New("invalid number: use a whole number from 0")
 	errNoCACerts   = errors.New("no PEM certificates in the file")
+	errNoEntries   = errors.New("name the backup agents, or pass --clear")
 
 	alertWebhook      string
 	alertWebhookLevel string

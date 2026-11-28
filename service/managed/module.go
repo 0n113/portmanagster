@@ -48,6 +48,10 @@ type Managed struct {
 	apps appSource
 	// blocksUntil is the end of the last block summary the server got.
 	blocksUntil time.Time
+	// contacts returns the connections of the backup agents; nil in tests.
+	contacts contactSource
+	// backupsUntil is the end of the last backup state the server got.
+	backupsUntil time.Time
 
 	// lock serializes enroll, leave and pulls.
 	lock   sync.Mutex
@@ -80,6 +84,8 @@ type Status struct {
 	// BlockSummary is set when the policy asks for a summary of the
 	// blocked connections in the reports; the app shows a notice.
 	BlockSummary bool `json:"blockSummary,omitempty"`
+	// BackupApps are the backup agents whose last connection is reported.
+	BackupApps []string `json:"backupApps,omitempty"`
 	// OfflineKeyFP is the fingerprint of the pinned offline key; the
 	// computer applies only policies signed with it.
 	OfflineKeyFP string `json:"offlineKeyFp,omitempty"`
@@ -104,6 +110,9 @@ type instance interface {
 	// ConnectedApps returns the apps with allowed connections that started
 	// in [since, until), for the app list sent with the block summary.
 	ConnectedApps(ctx context.Context, since, until time.Time, limit int) ([]netquery.ConnectedApp, error)
+	// AppContacts returns the last allowed connections of the apps, for
+	// the backup state.
+	AppContacts(ctx context.Context, apps []string, since, until time.Time, limit int) ([]netquery.AppContact, error)
 }
 
 var shimLoaded atomic.Bool
@@ -122,6 +131,7 @@ func New(instance instance) (*Managed, error) {
 		coreStatus: instance.CoreStatus,
 		blocked:    instance.BlockedConnections,
 		apps:       instance.ConnectedApps,
+		contacts:   instance.AppContacts,
 	}
 	err := m.registerAPI()
 	if err != nil {
@@ -251,6 +261,7 @@ func (m *Managed) Leave() error {
 	m.statusLock.Lock()
 	m.status = Status{}
 	m.blocksUntil = time.Time{}
+	m.backupsUntil = time.Time{}
 	m.statusLock.Unlock()
 	log.Info("managed: left the management server")
 	return nil
@@ -316,6 +327,7 @@ func (m *Managed) reportLocked(ctx context.Context) {
 		NextPolicyKeyFP: keyFP(st.NextPolicyKey),
 	}
 	withBlocks := m.status.BlockSummary
+	backupApps := m.status.BackupApps
 	m.statusLock.Unlock()
 	if m.coreStatus != nil {
 		data, err := json.Marshal(m.coreStatus())
@@ -341,6 +353,9 @@ func (m *Managed) reportLocked(ctx context.Context) {
 		}
 	}
 
+	var backupsOK bool
+	r.Backups, backupsOK = m.backupState(ctx, backupApps, r.Time)
+
 	err = sendReport(ctx, m.dir, st, r)
 	m.statusLock.Lock()
 	defer m.statusLock.Unlock()
@@ -353,6 +368,9 @@ func (m *Managed) reportLocked(ctx context.Context) {
 	m.status.LastReportError = ""
 	if !r.BlocksSince.IsZero() {
 		m.blocksUntil = r.Time
+	}
+	if backupsOK {
+		m.backupsUntil = r.Time
 	}
 }
 
@@ -504,6 +522,7 @@ func (m *Managed) verifyAndApply(st *State, data []byte, store, withProfiles boo
 	m.status.Overridden = res.Overridden
 	m.status.Refused = res.Refused
 	m.status.BlockSummary = p.BlockSummary
+	m.status.BackupApps = p.BackupApps
 	m.statusLock.Unlock()
 	return nil
 }

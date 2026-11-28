@@ -530,6 +530,12 @@ func (i *Instance) ConnectedApps(ctx context.Context, since, until time.Time, li
 	return i.netquery.Store.ConnectedApps(ctx, since, until, limit)
 }
 
+// AppContacts returns the last allowed connections of the apps, for the
+// backup state of the management client.
+func (i *Instance) AppContacts(ctx context.Context, apps []string, since, until time.Time, limit int) ([]netquery.AppContact, error) {
+	return i.netquery.Store.AppContacts(ctx, apps, since, until, limit)
+}
+
 // CoreStatus returns the health of the Portmaster for the reports of the
 // managed module.
 func (i *Instance) CoreStatus() any {

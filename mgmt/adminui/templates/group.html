@@ -170,6 +170,33 @@ alert); no connection details, no user names. The Portmaster app on the computer
 </form>
 {{end}}
 
+<h2>Backups</h2>
+{{if .BackupApps}}
+<p>The computers report the last allowed connection of {{range $i, $e := .BackupApps}}{{if $i}}, {{end}}<code>{{$e}}</code>{{end}}
+(times, number of connections and the domain or IP, nothing else). A computer raises a backup alert after
+{{if .BackupAfter}}<strong>{{duration .BackupAfter}}</strong> without such a connection{{else}}nothing (the backup alert is off){{end}}.
+<a href="/backups?group={{.Name | urlquery}}">Backup state of this group</a></p>
+{{else}}
+<p>No backup agents: the computers report no backup state.</p>
+{{end}}
+{{if $.CanWrite}}
+<form method="post" action="/groups/{{.Name | pathEscape}}/backupapps">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Backup agents<br><textarea name="apps" rows="3" cols="40" placeholder="restic&#10;ssh@backup.example.lan">{{range .BackupApps}}{{.}}
+{{end}}</textarea></label>
+  <p class="hint">One per line: the app name as shown in the Portmaster, optionally with <code>@</code> and the domain or IP of
+  the backup server (needed for Borg, which connects through <code>ssh</code>). Part of the policy{{if .Signed}}: with offline
+  signing it applies after the next signed publish{{end}}.</p>
+  <button type="submit">Save backup agents</button>
+</form>
+<form class="filters" method="post" action="/groups/{{.Name | pathEscape}}/backupafter">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Backup alert after <input name="after" value="{{if .BackupAfter}}{{duration .BackupAfter}}{{else}}0{{end}}" size="6"></label>
+  <button type="submit">Save</button>
+  <span class="hint">e.g. 48h; 0 turns the backup alert off</span>
+</form>
+{{end}}
+
 {{if $.CanWrite}}
 <p><a href="/tokens?group={{.Name | urlquery}}">Create an enrollment token for this group</a></p>
 {{if not .Computers}}

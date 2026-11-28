@@ -51,6 +51,7 @@ type GroupPolicy struct {
 	Rules        *Rules            `json:"rules,omitempty"`
 	Profiles     []json.RawMessage `json:"profiles,omitempty"`
 	BlockSummary bool              `json:"blockSummary,omitempty"`
+	BackupApps   []string          `json:"backupApps,omitempty"`
 }
 
 // ParseGroupPolicy parses an unsigned group policy, e.g. one exported for
@@ -161,6 +162,7 @@ func Open(p *Policy, pins Pins) (*Policy, Pins, error) {
 	opened.Rules = gp.Rules
 	opened.Profiles = gp.Profiles
 	opened.BlockSummary = gp.BlockSummary
+	opened.BackupApps = gp.BackupApps
 
 	versions := make(map[string]uint64, len(pins.GroupVersions)+1)
 	maps.Copy(versions, pins.GroupVersions)

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -316,6 +317,7 @@ func (s *Server) PolicyFor(c *Computer, now time.Time) ([]byte, error) {
 		Profiles: g.Profiles,
 
 		BlockSummary:  g.BlockSummary,
+		BackupApps:    g.BackupApps,
 		OfflineChain:  chain,
 		NextPolicyKey: nextPub,
 	}, key)
@@ -494,7 +496,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	}
 	var report policy.Report
 	err = json.Unmarshal(body, &report)
-	if err != nil || report.Type != policy.TypeReport || CheckBlocks(report.Blocks) != nil || CheckApps(report.Apps) != nil {
+	if err != nil || report.Type != policy.TypeReport || CheckBlocks(report.Blocks) != nil || CheckApps(report.Apps) != nil ||
+		CheckBackups(report.Backups) != nil {
 		writeError(w, http.StatusBadRequest, "invalid report")
 		return
 	}
@@ -505,6 +508,13 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		if gerr != nil || !g.BlockSummary {
 			report.Blocks, report.Apps = nil, nil
 		}
+	}
+	if len(report.Backups) > 0 {
+		// Keep only the entries the group asks for.
+		g, gerr := s.Store.Group(c.Group)
+		report.Backups = slices.DeleteFunc(report.Backups, func(b policy.Backup) bool {
+			return gerr != nil || !slices.Contains(g.BackupApps, b.Entry)
+		})
 	}
 	now := s.Now()
 	err = s.Store.SaveReport(c.ID, &report, now)

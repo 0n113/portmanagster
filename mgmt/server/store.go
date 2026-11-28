@@ -43,7 +43,9 @@ CREATE TABLE IF NOT EXISTS groups (
 	signed         TEXT NOT NULL DEFAULT '',
 	signed_version INTEGER NOT NULL DEFAULT 0,
 	signed_at      INTEGER NOT NULL DEFAULT 0,
-	denial_alert   INTEGER NOT NULL DEFAULT 500
+	denial_alert   INTEGER NOT NULL DEFAULT 500,
+	backup_apps    TEXT NOT NULL DEFAULT '[]',
+	backup_after   INTEGER NOT NULL DEFAULT 172800
 );
 CREATE TABLE IF NOT EXISTS tokens (
 	hash    TEXT PRIMARY KEY,
@@ -138,6 +140,14 @@ CREATE TABLE IF NOT EXISTS apps (
 	last     INTEGER NOT NULL,
 	PRIMARY KEY (computer, id)
 );
+CREATE TABLE IF NOT EXISTS backups (
+	computer TEXT NOT NULL REFERENCES computers(id),
+	entry    TEXT NOT NULL,
+	target   TEXT NOT NULL,
+	last     INTEGER NOT NULL,
+	count    INTEGER NOT NULL,
+	PRIMARY KEY (computer, entry)
+);
 `
 
 // migrations add the columns of later versions to an existing database.
@@ -158,6 +168,8 @@ var migrations = []struct{ table, column, def string }{
 	{tableComputers, "prev_cert_fp", `TEXT NOT NULL DEFAULT ''`},
 	{tableComputers, "cert_expires", `INTEGER NOT NULL DEFAULT 0`},
 	{"groups", "denial_alert", `INTEGER NOT NULL DEFAULT 500`},
+	{"groups", "backup_apps", `TEXT NOT NULL DEFAULT '[]'`},
+	{"groups", "backup_after", `INTEGER NOT NULL DEFAULT 172800`},
 }
 
 // Store holds the server state in SQLite. The admin commands and the
@@ -192,6 +204,12 @@ type Group struct {
 	// computer within an hour that raises the denials alert; zero turns
 	// the alert off.
 	DenialAlert int `json:"denialAlert"`
+	// BackupApps are the backup agents whose last connection the
+	// computers report, "APP" or "APP@TARGET"; part of the policy.
+	BackupApps []string `json:"backupApps,omitempty"`
+	// BackupAfter is the time without a backup contact after which a
+	// computer raises the backup alert; zero turns the alert off.
+	BackupAfter time.Duration `json:"backupAfter"`
 	// Signed is the published group policy signed with the offline key;
 	// with offline signing, the computers get only it, and the settings
 	// above are the draft for the next signing.
@@ -376,7 +394,7 @@ func (s *Store) Groups() ([]*Group, error) {
 	return groups, err
 }
 
-const groupColumns = `name, settings, locked, profiles, updated, rules, block_summary, silent_after, signed, signed_version, signed_at, denial_alert`
+const groupColumns = `name, settings, locked, profiles, updated, rules, block_summary, silent_after, signed, signed_version, signed_at, denial_alert, backup_apps, backup_after`
 
 func scanGroup(stmt *sqlite.Stmt) (*Group, error) {
 	g := &Group{
@@ -385,9 +403,14 @@ func scanGroup(stmt *sqlite.Stmt) (*Group, error) {
 		BlockSummary: stmt.ColumnBool(6),
 		SilentAfter:  time.Duration(stmt.ColumnInt64(7)) * time.Second,
 		DenialAlert:  stmt.ColumnInt(11),
+		BackupAfter:  time.Duration(stmt.ColumnInt64(13)) * time.Second,
+	}
+	err := json.Unmarshal([]byte(stmt.ColumnText(12)), &g.BackupApps)
+	if err != nil {
+		return nil, fmt.Errorf("group %s backup apps: %w", g.Name, err)
 	}
 	scanSigned(g, stmt, 8)
-	err := json.Unmarshal([]byte(stmt.ColumnText(1)), &g.Settings)
+	err = json.Unmarshal([]byte(stmt.ColumnText(1)), &g.Settings)
 	if err != nil {
 		return nil, fmt.Errorf("group %s settings: %w", g.Name, err)
 	}
@@ -572,7 +595,7 @@ func (s *Store) SetGroupRules(name string, rules *policy.Rules, now time.Time) (
 // report.
 func (s *Store) SaveReport(id string, r *policy.Report, now time.Time) (err error) {
 	stored := *r
-	stored.Blocks, stored.Apps = nil, nil
+	stored.Blocks, stored.Apps, stored.Backups = nil, nil, nil
 	data, err := json.Marshal(&stored)
 	if err != nil {
 		return err
@@ -592,6 +615,10 @@ func (s *Store) SaveReport(id string, r *policy.Report, now time.Time) (err erro
 	// backup) would refuse the policies as a rollback: continue above it.
 	err = s.exec(`UPDATE meta SET value = ? WHERE key = 'policy_seq' AND value < ?`,
 		int64(r.AppliedVersion)+1, int64(r.AppliedVersion)) //nolint:gosec // See above.
+	if err != nil {
+		return err
+	}
+	err = s.addBackups(id, r.Backups, now)
 	if err != nil {
 		return err
 	}

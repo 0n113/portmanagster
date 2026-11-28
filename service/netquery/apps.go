@@ -34,9 +34,9 @@ func (db *Database) ConnectedApps(ctx context.Context, since, until time.Time, l
 			":ns":     int(network.VerdictRerouteToNameserver),
 			":tunnel": int(network.VerdictRerouteToTunnel),
 			":split":  int(network.VerdictRerouteToSplitTun),
-			":since":  since.UTC().Format(orm.SqliteTimeFormat),
-			":until":  until.UTC().Format(orm.SqliteTimeFormat),
-			":limit":  limit,
+			argSince:  since.UTC().Format(orm.SqliteTimeFormat),
+			argUntil:  until.UTC().Format(orm.SqliteTimeFormat),
+			argLimit:  limit,
 		}),
 		orm.WithResult(&rows),
 	)

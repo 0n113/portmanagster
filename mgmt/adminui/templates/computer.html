@@ -67,6 +67,11 @@
 <p class="empty">No open alerts. <a href="/alerts?computer={{.ID | urlquery}}&amp;state=all">All alerts of this computer</a></p>
 {{end}}
 
+{{with .Backup}}
+<h2>Backup</h2>
+{{template "backuptable" (backupList .)}}
+{{end}}
+
 <h2>Recent blocks</h2>
 {{if .Blocks}}
 {{template "blocktable" .Blocks}}

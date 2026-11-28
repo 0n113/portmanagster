@@ -28,6 +28,8 @@ var notices = map[string]string{ //nolint:gosec // Message keys, no credentials.
 	"policy-published":    "Signed policy published. The computers of the group get it with their next pull.",
 	"silent-after-saved":  "Silent threshold saved; it applies from the next check (every 5 minutes).",
 	"denial-alert-saved":  "Denials threshold saved; it applies from the next report.",
+	"backup-apps-saved":   "Backup agents saved. The computers of the group report their last connection from their next pull.",
+	"backup-after-saved":  "Backup threshold saved; it applies from the next check (every 5 minutes).",
 	"block-summary-on":    "Block summary on. The computers of the group send it from their next pull; the Portmaster app shows this to the users.",
 	"block-summary-off":   "Block summary off. The computers of the group stop sending it with their next pull.",
 	"group-deleted":       "Group deleted.",
