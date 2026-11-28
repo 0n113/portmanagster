@@ -177,6 +177,7 @@ func (ui *UI) Handler() http.Handler {
 	private.HandleFunc("GET /alerts", ui.handleAlerts)
 	private.HandleFunc("POST /alerts/ack", ui.handleAlertAck)
 	private.HandleFunc("POST /groups/{name}/silentafter", ui.handleGroupSilentAfter)
+	private.HandleFunc("POST /groups/{name}/denialalert", ui.handleGroupDenialAlert)
 	private.HandleFunc("GET /groups/{name}/export", ui.handleGroupExport)
 	private.HandleFunc("POST /groups/{name}/publish", ui.handleGroupPublish)
 	private.HandleFunc("POST /groups/{name}/blocksummary", ui.handleGroupBlockSummary)

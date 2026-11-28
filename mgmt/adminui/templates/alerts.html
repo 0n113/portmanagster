@@ -1,8 +1,8 @@
 {{define "content"}}
 <h1>Alerts</h1>
 <p class="hint">Raised from the reports and block summaries of the computers and by the silent check every
-5 minutes. Condition alerts (silent, interception, problems, refused, error, overridden) are resolved when the
-condition ends; malware and new app alerts are done when acknowledged.</p>
+5 minutes. Condition alerts (silent, interception, problems, refused, error, overridden, clock, certificate) are resolved when the
+condition ends; malware, new app and denials alerts are done when acknowledged.</p>
 {{with .Data}}
 <form class="filters" method="get" action="/alerts">
   <label>State

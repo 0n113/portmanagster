@@ -17,6 +17,7 @@ const (
 	keyAskTimeout = "filter/askTimeout"
 	noAlerts      = "No alerts match."
 	fieldAfter    = "after"
+	fieldCount    = "count"
 )
 
 // raiseAlerts raises an interception alert (critical) and an overridden
@@ -105,6 +106,32 @@ func TestAlertPages(t *testing.T) {
 	}
 	if w := h.post("/alerts/ack", url.Values{"id": {"x"}}, cookie, csrf); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad ID: %d", w.Code)
+	}
+}
+
+func TestGroupDenialAlert(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	secret := h.addTOTPAdmin(testAdmin, server.RoleAdmin)
+	h.seed()
+	cookie, csrf := h.login(testAdmin, secret)
+
+	mustContain(t, "default", h.get(officePath, cookie), "<strong>500</strong> or more")
+	wantRedirect(t, h.post(officePath+"/denialalert", url.Values{fieldCount: {"50"}}, cookie, csrf), officePath, "denial-alert-saved")
+	g, _ := h.store.Group("office")
+	if g.DenialAlert != 50 {
+		t.Fatalf("threshold %d", g.DenialAlert)
+	}
+	log, _ := h.store.AuditLog(h.now.Add(-time.Second), 1)
+	if len(log) != 1 || log[0].Action != "group.denialalert" || log[0].Detail != "50" {
+		t.Fatalf("audit: %+v", log)
+	}
+	wantRedirect(t, h.post(officePath+"/denialalert", url.Values{fieldCount: {"0"}}, cookie, csrf), officePath, "denial-alert-saved")
+	mustContain(t, "group off", h.get(officePath, cookie), "the denials alert is off")
+	wantError(t, h.post(officePath+"/denialalert", url.Values{fieldCount: {"many"}}, cookie, csrf), "Invalid number")
+	wantError(t, h.post(officePath+"/denialalert", url.Values{fieldCount: {"-1"}}, cookie, csrf), "Invalid number")
+	if w := h.post("/groups/nope/denialalert", url.Values{fieldCount: {"5"}}, cookie, csrf); w.Code != http.StatusNotFound {
+		t.Fatalf("unknown group: %d", w.Code)
 	}
 }
 

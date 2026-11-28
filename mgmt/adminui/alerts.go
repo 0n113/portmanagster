@@ -195,3 +195,23 @@ func (ui *UI) handleGroupSilentAfter(w http.ResponseWriter, r *http.Request) {
 	ui.audit(r, "group.silentafter", name, d.String())
 	redirect(w, r, groupPath(name), "silent-after-saved")
 }
+
+func (ui *UI) handleGroupDenialAlert(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	n, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("count")))
+	if err != nil || n < 0 {
+		ui.renderGroup(w, r, http.StatusBadRequest, "Invalid number: use a whole number, or 0 to turn the alert off.", nil)
+		return
+	}
+	err = ui.store.SetGroupDenialAlert(name, n)
+	if errors.Is(err, server.ErrNotFound) {
+		ui.notFound(w, r, navGroups, "There is no group with this name.")
+		return
+	}
+	if err != nil {
+		ui.internalError(w, "set denials threshold", err)
+		return
+	}
+	ui.audit(r, "group.denialalert", name, strconv.Itoa(n))
+	redirect(w, r, groupPath(name), "denial-alert-saved")
+}

@@ -42,7 +42,8 @@ CREATE TABLE IF NOT EXISTS groups (
 	silent_after  INTEGER NOT NULL DEFAULT 86400,
 	signed         TEXT NOT NULL DEFAULT '',
 	signed_version INTEGER NOT NULL DEFAULT 0,
-	signed_at      INTEGER NOT NULL DEFAULT 0
+	signed_at      INTEGER NOT NULL DEFAULT 0,
+	denial_alert   INTEGER NOT NULL DEFAULT 500
 );
 CREATE TABLE IF NOT EXISTS tokens (
 	hash    TEXT PRIMARY KEY,
@@ -156,6 +157,7 @@ var migrations = []struct{ table, column, def string }{
 	{"groups", "signed_at", `INTEGER NOT NULL DEFAULT 0`},
 	{tableComputers, "prev_cert_fp", `TEXT NOT NULL DEFAULT ''`},
 	{tableComputers, "cert_expires", `INTEGER NOT NULL DEFAULT 0`},
+	{"groups", "denial_alert", `INTEGER NOT NULL DEFAULT 500`},
 }
 
 // Store holds the server state in SQLite. The admin commands and the
@@ -186,6 +188,10 @@ type Group struct {
 	// SilentAfter is the time without contact after which a computer of
 	// the group raises an alert; zero turns the alert off.
 	SilentAfter time.Duration `json:"silentAfter"`
+	// DenialAlert is the number of blocked connections of one app on one
+	// computer within an hour that raises the denials alert; zero turns
+	// the alert off.
+	DenialAlert int `json:"denialAlert"`
 	// Signed is the published group policy signed with the offline key;
 	// with offline signing, the computers get only it, and the settings
 	// above are the draft for the next signing.
@@ -370,7 +376,7 @@ func (s *Store) Groups() ([]*Group, error) {
 	return groups, err
 }
 
-const groupColumns = `name, settings, locked, profiles, updated, rules, block_summary, silent_after, signed, signed_version, signed_at`
+const groupColumns = `name, settings, locked, profiles, updated, rules, block_summary, silent_after, signed, signed_version, signed_at, denial_alert`
 
 func scanGroup(stmt *sqlite.Stmt) (*Group, error) {
 	g := &Group{
@@ -378,6 +384,7 @@ func scanGroup(stmt *sqlite.Stmt) (*Group, error) {
 		Updated:      time.Unix(stmt.ColumnInt64(4), 0).UTC(),
 		BlockSummary: stmt.ColumnBool(6),
 		SilentAfter:  time.Duration(stmt.ColumnInt64(7)) * time.Second,
+		DenialAlert:  stmt.ColumnInt(11),
 	}
 	scanSigned(g, stmt, 8)
 	err := json.Unmarshal([]byte(stmt.ColumnText(1)), &g.Settings)

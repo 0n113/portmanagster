@@ -32,10 +32,13 @@ computers early.
 - Done: Wazuh agent config and rules, tested with wazuh-logtest
   (`integrations/siem/wazuh/test/test-rules.sh`); snippets for Fluent Bit, Loki, Filebeat and
   Graylog.
-- Open: syslog output, dashboards.
+- Done with the management server: the alerts to syslog (RFC 5424 over UDP, TCP or TLS,
+  `serve --alert-syslog`).
+- Open: dashboards, syslog output of the connection events of the computers.
 - Done with the management server (step 4, phase C5): alerts for blocked connections to malware
   domains and new apps with network access, with a webhook.
-- Open: alerts for many denied connections from one app.
+- Done with the management server: the `denials` alert for many blocked connections of one app
+  on one computer within an hour (threshold per group).
 
 ## Step 3: backups
 

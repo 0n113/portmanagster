@@ -183,6 +183,9 @@ portmanagster-server serve --alert-webhook https://hooks.example.lan/portmanagst
 portmanagster-server alerts [--state open|new|acknowledged|resolved|all] [--level warning] [--kind malware] [--group office]
 portmanagster-server alert ack 12 13        # audited
 portmanagster-server alert test-webhook https://hooks.example.lan/portmanagster/<secret>
+portmanagster-server serve --alert-syslog tls://siem.example.lan:6514 [--alert-syslog-ca siem-ca.pem] [--alert-syslog-level warning]
+portmanagster-server alert test-syslog udp://siem.example.lan
+portmanagster-server group denial-alert office 300   # blocked connections of one app per hour (default 500, 0 = off)
 
 # Offline signing (see "Offline signing"): create the key on the admin computer, set the
 # public key on the server, then export, sign (admin computer) and publish per group.
@@ -380,6 +383,7 @@ every 5 minutes:
 | `clock` | warning | the time in the report differs from the server by more than 10 minutes | resolved when it is back in line |
 | `certificate` | warning | the client certificate ends within 30 days (a sixth of a shorter validity) and was not renewed | resolved after a renewal |
 | `malware` | critical | a block summary entry has the list category `MAL`; one alert per app and target, counting the blocked connections | acknowledged by an admin |
+| `denials` | warning | the blocked connections of one app on one computer in the current hour pass the threshold of the group (`group denial-alert`, default 500, 0 = off; needs the block summary); at most one per app and hour, with the number of targets and the most blocked one | acknowledged by an admin |
 | `new-app` | info | an app not seen before on the computer had allowed connections (needs the block summary; no alerts in the first 24 hours after the first app list, which only holds the apps that happened to be used) | acknowledged by an admin |
 
 Alerts are `new`, `acknowledged` or `resolved`. A condition alert keeps one open alert per
@@ -392,7 +396,7 @@ acknowledged malware and new app alerts are deleted after `serve --alert-retenti
 The dashboard shows the number of new and critical alerts and the latest open ones; the page
 "Alerts" lists them with filters (state, level and above, kind, group, computer) and buttons to
 acknowledge; the computer and group pages show their open alerts; the group page sets the
-silent threshold. `portmanagster-server alerts` and `alert ack` do the same on the command
+silent and the denials threshold. `portmanagster-server alerts` and `alert ack` do the same on the command
 line.
 
 With `serve --alert-webhook URL` the server posts every raised and resolved alert as JSON,
@@ -415,6 +419,27 @@ within 10 seconds) is tried again after 5 seconds, 30 seconds and 2 minutes, the
 dropped. There is no header option: put a secret into the URL path or query if the receiver
 needs one; the server logs only the host of the URL. `alert test-webhook URL` sends a test
 alert.
+
+With `serve --alert-syslog URL` the server also sends every raised and resolved alert to a
+syslog server, from `--alert-syslog-level` up, as an RFC 5424 message whose text is the JSON
+of the webhook:
+
+```
+<132>1 2026-11-28T10:05:00Z pm portmanagster-server 812 raised - {"event":"raised","text":"[warning] pc-17 (office): Curl: 612 connections blocked within an hour …","alert":{…},"time":"…"}
+```
+
+- `udp://HOST[:514]`, `tcp://HOST[:601]` or `tls://HOST[:6514]`; TCP and TLS use octet
+  counting (RFC 6587, RFC 5425), which rsyslog (`imtcp`, `imptcp`), syslog-ng
+  (`syslog()` source), Graylog and Wazuh accept. TLS checks the server certificate against
+  the system roots or `--alert-syslog-ca FILE` and the host name of the URL.
+- The facility is `daemon`, or `?facility=` with `user`, `auth` or `local0` to `local7`. The
+  severity is crit (2) for critical, warning (4), info (6) and notice (5) for resolved alerts;
+  the MSGID is `raised` or `resolved`.
+- A broken connection is dialed again; failed sends are retried like the webhook, then logged
+  and dropped. UDP gives no feedback: use TCP or TLS where alerts must not get lost.
+
+`alert test-syslog URL [--ca FILE]` sends a test alert. Webhook and syslog can be used
+together.
 
 ### Offline signing
 
