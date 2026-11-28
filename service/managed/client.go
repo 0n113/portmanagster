@@ -299,6 +299,14 @@ func matchOfflineKey(textKey, pin string) error {
 // mtlsClient returns a client that authenticates with the client
 // certificate and trusts the server certificates of the server's CA.
 func mtlsClient(dir stateDir, s *State) (*http.Client, error) {
+	err := dir.finishRenewal()
+	if err != nil {
+		return nil, err
+	}
+	err = dir.checkClientCert(time.Now())
+	if err != nil {
+		return nil, err
+	}
 	key, err := dir.clientKey()
 	if err != nil {
 		return nil, err
@@ -339,7 +347,7 @@ func fetchPolicy(ctx context.Context, dir stateDir, s *State) ([]byte, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, explainTLS(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxPolicySize))
@@ -376,7 +384,7 @@ func sendReport(ctx context.Context, dir stateDir, s *State, r *policy.Report) e
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return err
+		return explainTLS(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {

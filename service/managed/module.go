@@ -88,6 +88,9 @@ type Status struct {
 	// rotates it.
 	PolicyKeyFP     string `json:"policyKeyFp,omitempty"`
 	NextPolicyKeyFP string `json:"nextPolicyKeyFp,omitempty"`
+	// CertExpires is the end of the validity of the client certificate; it
+	// is renewed when a third of its validity is left.
+	CertExpires time.Time `json:"certExpires,omitzero"`
 }
 
 type instance interface {
@@ -194,6 +197,9 @@ func (m *Managed) Status() Status {
 		s.Server, s.ComputerID, s.AppliedVersion = st.Server, st.ComputerID, st.AppliedVersion
 		s.OfflineKeyFP = keyFP(st.OfflineKey)
 		s.PolicyKeyFP, s.NextPolicyKeyFP = keyFP(st.PolicyKey), keyFP(st.NextPolicyKey)
+		if cert, err := m.dir.clientCert(); err == nil { //nolint:noinlineerr // Optional field.
+			s.CertExpires = cert.NotAfter.UTC()
+		}
 	}
 	return s
 }
@@ -280,6 +286,10 @@ func (m *Managed) pull(ctx context.Context) error {
 	m.statusLock.Unlock()
 	if err != nil {
 		log.Warningf("managed: policy pull failed: %s", err)
+	}
+	if err == nil || errors.Is(err, errNoPolicyYet) {
+		// The server is reachable with the current certificate.
+		m.renewIfDue(ctx)
 	}
 	m.reportLocked(ctx)
 	return err

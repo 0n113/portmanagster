@@ -78,6 +78,9 @@ type Config struct {
 	// CurrentPolicyKeyFP returns the fingerprint of the policy key in use,
 	// which changes with a key rotation; nil uses PolicyKeyFP.
 	CurrentPolicyKeyFP func() string
+	// CurrentServerFP returns the fingerprint of the server certificate in
+	// use, which changes with a renewal; nil uses ServerFP.
+	CurrentServerFP func() string
 	// DataDir is the data directory of the server, for the offline key;
 	// empty turns the offline signing pages off.
 	DataDir string

@@ -205,6 +205,10 @@ as the export comes from the server. The version is the signing time.`,
 			return err
 		}
 		printGroupPolicy(os.Stderr, gp)
+		if published := time.Unix(int64(gp.Previous), 0); gp.Previous > 0 && published.After(time.Now()) { //nolint:gosec // Versions are Unix seconds.
+			_, _ = fmt.Fprintf(os.Stderr, "Warning: the published version is from %s, later than the clock of this computer (%s); check the clock.\n",
+				published.UTC().Format(time.DateTime), time.Now().UTC().Format(time.DateTime))
+		}
 		if !signYes {
 			ok, err := confirm(os.Stdin, os.Stderr, "Sign this policy?")
 			if err != nil {

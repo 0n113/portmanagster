@@ -57,8 +57,14 @@ type Server struct {
 	PolicyPub string
 	Log       *slog.Logger
 	Now       func() time.Time
-	keyMu     sync.Mutex
-	cached    *policyKeys
+	// ClientValidity is the validity of new client certificates; 0 is
+	// DefaultClientValidity.
+	ClientValidity time.Duration
+
+	keyMu  sync.Mutex
+	cached *policyKeys
+	// certState is the server certificate read from the data directory.
+	certState *serverCertState
 
 	// Notify gets the raised and resolved alerts, e.g. Webhook.Notify; nil
 	// if there are no notifications.
@@ -198,7 +204,7 @@ func trimNL(b []byte) []byte {
 
 // Fingerprints returns the fingerprints clients pin at enrollment.
 func (s *Server) Fingerprints() (serverCert, policyKey string, err error) {
-	serverCert = policy.Fingerprint(s.ServerCert.Certificate[0])
+	serverCert = s.ServerFP()
 	key, _, _ := s.keys()
 	policyKey, err = policy.KeyFingerprint(key)
 	return serverCert, policyKey, err
@@ -209,12 +215,21 @@ func (s *Server) Fingerprints() (serverCert, policyKey string, err error) {
 func (s *Server) TLSConfig() *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(s.CA.Cert)
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{s.ServerCert},
-		ClientCAs:    pool,
-		ClientAuth:   tls.VerifyClientCertIfGiven,
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ClientCAs:  pool,
+		ClientAuth: tls.VerifyClientCertIfGiven,
 	}
+	// The certificate is chosen per connection, so that a renewed one is
+	// used without a restart; clients connecting by IP send no server name,
+	// so GetCertificate would not be asked.
+	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		c := cfg.Clone()
+		c.GetConfigForClient = nil
+		c.Certificates = []tls.Certificate{s.currentCert()}
+		return c, nil
+	}
+	return cfg
 }
 
 // Handler returns the HTTP handler of the client API.
@@ -224,6 +239,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
 	mux.HandleFunc("GET /v1/policy", s.handlePolicy)
 	mux.HandleFunc("POST /v1/report", s.handleReport)
+	mux.HandleFunc("POST /v1/renew", s.handleRenew)
 	return mux
 }
 
@@ -345,9 +361,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	c := &Computer{Hostname: req.Hostname, OS: req.OS, CoreVersion: req.CoreVersion}
 	var certDER []byte
+	c.CertExpires = now.Add(s.clientValidity()).UTC().Truncate(time.Second)
 	err = s.Store.Enroll(req.Token, c, now, func(id string) (string, error) {
 		var issueErr error
-		certDER, issueErr = s.CA.IssueClient(req.CSR, id, now)
+		certDER, issueErr = s.CA.IssueClient(req.CSR, id, now, s.clientValidity())
 		if issueErr != nil {
 			return "", issueErr
 		}
@@ -398,10 +415,41 @@ func (s *Server) authenticate(r *http.Request) (*Computer, error) {
 	if c.Revoked {
 		return nil, errRevoked
 	}
-	if c.CertFP != policy.Fingerprint(cert.Raw) {
+	fp := policy.Fingerprint(cert.Raw)
+	switch fp {
+	case c.CertFP:
+		if c.PrevCertFP != "" {
+			// The computer uses its renewed certificate: the previous one
+			// is no longer needed.
+			err = s.Store.DropPrevCert(c.ID, fp)
+			if err != nil {
+				s.Log.Error("drop previous client certificate", "id", c.ID, "err", err)
+			}
+		}
+	case c.PrevCertFP:
+		// A renewal whose answer did not reach the computer.
+	default:
 		return nil, errCertUnknown
 	}
+	c.UsedCertFP = fp
 	return c, nil
+}
+
+// CertAlertFor returns the alert threshold for client certificates of the
+// given validity: CertAlert, or a sixth of a short validity, so that the
+// alert only comes when the renewal (at a third) failed.
+func CertAlertFor(validity time.Duration) time.Duration {
+	if validity <= 0 {
+		validity = DefaultClientValidity
+	}
+	return min(CertAlert, validity/6) //nolint:mnd // See above.
+}
+
+func (s *Server) clientValidity() time.Duration {
+	if s.ClientValidity > 0 {
+		return s.ClientValidity
+	}
+	return DefaultClientValidity
 }
 
 func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {

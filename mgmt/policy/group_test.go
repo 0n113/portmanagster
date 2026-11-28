@@ -157,3 +157,21 @@ func TestOpen(t *testing.T) {
 		t.Errorf("no key: %v", err)
 	}
 }
+
+func TestSignGroupClockBehind(t *testing.T) {
+	t.Parallel()
+	key, err := GenerateKey("offline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The published version came from a computer with a clock ahead.
+	gp := &GroupPolicy{Group: groupOffice, Previous: 1_900_000_000}
+	signed, err := SignGroup(gp, key, time.Unix(1_800_000_000, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := VerifyGroup(signed, publicKey(t, key))
+	if err != nil || got.Version != 1_900_000_001 || got.Signed.Unix() != 1_800_000_000 {
+		t.Fatalf("version %d signed %s: %v", got.Version, got.Signed, err)
+	}
+}

@@ -139,6 +139,7 @@ func ExportGroup(g *Group) *policy.GroupPolicy {
 		Rules:        g.Rules,
 		Profiles:     g.Profiles,
 		BlockSummary: g.BlockSummary,
+		Previous:     g.SignedVersion,
 	}
 }
 
@@ -146,7 +147,7 @@ func ExportGroup(g *Group) *policy.GroupPolicy {
 // and signing time, to compare draft and signed policy.
 func contentJSON(gp *policy.GroupPolicy) ([]byte, error) {
 	c := *gp
-	c.Type, c.Version, c.Signed = policy.TypeGroupPolicy, 0, time.Time{}
+	c.Type, c.Version, c.Signed, c.Previous = policy.TypeGroupPolicy, 0, time.Time{}, 0
 	if c.Settings == nil {
 		c.Settings = map[string]any{}
 	}

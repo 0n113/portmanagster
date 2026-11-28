@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/safing/jess"
 
@@ -40,14 +39,7 @@ type policyKeys struct {
 
 // keyStamp returns the modification times and sizes of the key files.
 func keyStamp(dir string) string {
-	var b strings.Builder
-	for _, name := range []string{FilePolicyKey, FilePolicyPub, FilePolicyNextPub} {
-		fi, err := os.Stat(filepath.Join(dir, name))
-		if err == nil {
-			_, _ = fmt.Fprintf(&b, "%s:%d:%d;", name, fi.ModTime().UnixNano(), fi.Size())
-		}
-	}
-	return b.String()
+	return fileStamp(dir, FilePolicyKey, FilePolicyPub, FilePolicyNextPub)
 }
 
 // readPolicyKeys reads the policy key, its public key and the next public

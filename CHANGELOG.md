@@ -8,6 +8,14 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Certificate renewal on the management server (management phase D3): clients renew their
+  certificate when a third of its validity is left (`serve --client-cert-validity`, default
+  one year); the server keeps the previous one valid until the new one is used.
+  `cert renew-server` issues a new server certificate that the running server and the
+  enrolled computers use without a restart; `cert status` shows what expires when. New
+  alerts `clock` (the time of a computer is off by more than 10 minutes) and `certificate`
+  (a client certificate near its end was not renewed); clear errors for expired certificates
+  and clocks far off; `sign` picks a version above the published one even with a clock behind.
 - Key rotation on the management server (management phase D2): `offline-key rotate` and
   `offline-key off` on the admin computer write a statement signed with the current offline
   key, `offline-key apply` on the server applies it; the computers follow it to the new key or
