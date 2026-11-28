@@ -183,6 +183,8 @@ func enroll(ctx context.Context, dir stateDir, r *EnrollRequest, now time.Time) 
 		Enrolled:   now.UTC().Truncate(time.Second),
 		PolicyKey:  er.PolicyKey,
 		Pins:       policy.Pins{OfflineKey: offlineKey},
+
+		NextPolicyKey: er.NextPolicyKey,
 	}
 	files := []struct {
 		name string

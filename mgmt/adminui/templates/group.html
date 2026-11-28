@@ -110,6 +110,7 @@ signed with the offline key; the settings, rules and profiles on this page are t
 {{else}}
 <p class="msg warn-box"><strong>No signed policy yet.</strong> The computers of this group keep their last policy until one is published.</p>
 {{end}}
+{{if .OldKey}}<p class="msg warn-box"><strong>Signed with a previous offline key.</strong> The computers of this group keep their last policy until it is signed with the current key and published.</p>{{end}}
 {{if and .Signed .DraftDiffers}}<p class="msg warn-box">The draft differs from the published policy; sign and publish it to apply the changes.</p>{{end}}
 {{if and .Signed (not .DraftDiffers)}}<p class="hint">The draft is the same as the published policy.</p>{{end}}
 <p><a href="/groups/{{$.Data.Name | pathEscape}}/export">Download the draft for signing</a>, then on the admin computer:

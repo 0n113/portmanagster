@@ -107,14 +107,24 @@ type Pins struct {
 // content is taken from it. The returned pins are the updated ones to store
 // after the policy is applied.
 func Open(p *Policy, pins Pins) (*Policy, Pins, error) {
-	if len(p.Signed) == 0 {
-		if pins.OfflineKey != "" {
-			return nil, pins, ErrNotOfflineSigned
+	keyText := pins.OfflineKey
+	if keyText != "" && len(p.OfflineChain) > 0 {
+		// The offline key may have been rotated or turned off with a
+		// statement signed with the pinned key.
+		var err error
+		keyText, err = FollowChain(keyText, p.OfflineChain)
+		if err != nil {
+			return nil, pins, err
 		}
-		return p, pins, nil
 	}
 
-	keyText := pins.OfflineKey
+	if len(p.Signed) == 0 {
+		if keyText != "" {
+			return nil, pins, ErrNotOfflineSigned
+		}
+		return p, Pins{GroupVersions: pins.GroupVersions}, nil
+	}
+
 	switch {
 	case keyText == "" && p.OfflineKey == "":
 		return nil, pins, ErrNoOfflineKey

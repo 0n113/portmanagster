@@ -41,7 +41,20 @@ var (
 	// ErrSignedTooLarge is returned for a signed group policy the clients
 	// would not accept.
 	ErrSignedTooLarge = errors.New("the signed group policy is too large")
+	// ErrSignedOldKey is returned for a group whose signed policy is not
+	// signed with the current offline key, after a rotation.
+	ErrSignedOldKey = fmt.Errorf("%w: the published one is signed with a previous offline key", ErrNoSignedPolicy)
+	// ErrKeyUsed is returned when an offline key is set that was used
+	// before: an old key statement could be replayed for it.
+	ErrKeyUsed = errors.New("this offline key was used before; create a new one")
+	// ErrStatementKey is returned for a key statement that is not signed
+	// with the current offline key.
+	ErrStatementKey = errors.New("the key statement is not signed with the current offline key (applied already?)")
 )
+
+// FileOfflineChain holds the key statements (rotations and the end of
+// offline signing) as a JSON array, oldest first.
+const FileOfflineChain = "offline.chain"
 
 // MaxSignedSize is the largest signed group policy; with the encoding in
 // the policy it stays below the policy size limit of the clients (4 MiB).
@@ -93,6 +106,13 @@ func SetOfflineKey(dir, text string) (string, error) {
 	case "":
 	default:
 		return "", ErrOfflineKeySet
+	}
+	chain, err := ReadOfflineChain(dir)
+	if err != nil {
+		return "", err
+	}
+	if keyInChain(chain, text) {
+		return "", ErrKeyUsed
 	}
 	return fp, os.WriteFile(filepath.Join(dir, FileOfflinePub), []byte(text+"\n"), 0o644) //nolint:gosec // A public key.
 }
@@ -243,4 +263,121 @@ func scanSigned(g *Group, stmt *sqlite.Stmt, col int) {
 	if at := stmt.ColumnInt64(col + 2); at > 0 {
 		g.SignedAt = time.Unix(at, 0).UTC()
 	}
+}
+
+// ReadOfflineChain returns the key statements of the data directory, oldest
+// first.
+func ReadOfflineChain(dir string) ([][]byte, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, FileOfflineChain))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var chain [][]byte
+	err = json.Unmarshal(data, &chain)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", FileOfflineChain, err)
+	}
+	return chain, nil
+}
+
+// keyInChain tells whether a key signed a statement of the chain or was
+// rotated to.
+func keyInChain(chain [][]byte, text string) bool {
+	key, err := jess.RecipientFromTextFormat(text)
+	if err != nil {
+		return false
+	}
+	for _, data := range chain {
+		if _, err := policy.VerifyKeyStatement(data, key); err == nil { //nolint:noinlineerr // Loop check.
+			return true
+		}
+		st, err := policy.ParseKeyStatement(data)
+		if err == nil && strings.TrimSpace(st.Key) == text {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyKeyStatement checks a key statement against the current offline key
+// and applies it: a rotation sets the new key, an off statement turns
+// offline signing off. The statement is kept in the chain that the clients
+// get with every policy. It returns the statement and the fingerprint of
+// the new key ("" for off).
+func ApplyKeyStatement(dir string, data []byte) (*policy.KeyStatement, string, error) {
+	current, err := ReadOfflineKey(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	if current == "" {
+		return nil, "", ErrNoOfflineKeySet
+	}
+	key, _, err := ParseOfflineKey(current)
+	if err != nil {
+		return nil, "", err
+	}
+	st, err := policy.VerifyKeyStatement(data, key)
+	if err != nil {
+		if errors.Is(err, policy.ErrBadStatement) {
+			return nil, "", err
+		}
+		return nil, "", ErrStatementKey
+	}
+	chain, err := ReadOfflineChain(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	newFP := ""
+	if st.Action == policy.KeyRotate {
+		next := strings.TrimSpace(st.Key)
+		_, newFP, err = ParseOfflineKey(next)
+		if err != nil {
+			return nil, "", err
+		}
+		if next == current || keyInChain(chain, next) {
+			return nil, "", ErrKeyUsed
+		}
+	}
+	chain = append(chain, data)
+	encoded, err := json.Marshal(chain)
+	if err != nil {
+		return nil, "", err
+	}
+	// The chain first: a client that gets the new key must find the
+	// statement for it.
+	err = writeFileAtomic(filepath.Join(dir, FileOfflineChain), encoded, 0o644)
+	if err != nil {
+		return nil, "", err
+	}
+	if st.Action == policy.KeyOff {
+		return st, "", os.Remove(filepath.Join(dir, FileOfflinePub))
+	}
+	return st, newFP, writeFileAtomic(filepath.Join(dir, FileOfflinePub), []byte(strings.TrimSpace(st.Key)+"\n"), 0o644)
+}
+
+// SignedWith tells whether the published signed policy of the group is
+// signed with the offline key (jess text format).
+func SignedWith(g *Group, offlineKey string) bool {
+	key, _, err := ParseOfflineKey(offlineKey)
+	if err != nil || len(g.Signed) == 0 {
+		return false
+	}
+	_, err = policy.VerifyGroup(g.Signed, key)
+	return err == nil
+}
+
+// writeFileAtomic writes a file through a temporary file and a rename.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	tmp := path + ".tmp"
+	err := os.WriteFile(tmp, data, mode)
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }

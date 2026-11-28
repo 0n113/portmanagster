@@ -83,6 +83,11 @@ type Status struct {
 	// OfflineKeyFP is the fingerprint of the pinned offline key; the
 	// computer applies only policies signed with it.
 	OfflineKeyFP string `json:"offlineKeyFp,omitempty"`
+	// PolicyKeyFP is the fingerprint of the pinned policy key of the
+	// server; NextPolicyKeyFP the one of the next key while the server
+	// rotates it.
+	PolicyKeyFP     string `json:"policyKeyFp,omitempty"`
+	NextPolicyKeyFP string `json:"nextPolicyKeyFp,omitempty"`
 }
 
 type instance interface {
@@ -163,7 +168,7 @@ func (m *Managed) Stop() error {
 
 // offlineKeyFP returns the fingerprint of an offline key in jess text
 // format, or "" if there is none or it cannot be read.
-func offlineKeyFP(text string) string {
+func keyFP(text string) string {
 	if text == "" {
 		return ""
 	}
@@ -187,7 +192,8 @@ func (m *Managed) Status() Status {
 	st, err := m.dir.loadState()
 	if err == nil {
 		s.Server, s.ComputerID, s.AppliedVersion = st.Server, st.ComputerID, st.AppliedVersion
-		s.OfflineKeyFP = offlineKeyFP(st.OfflineKey)
+		s.OfflineKeyFP = keyFP(st.OfflineKey)
+		s.PolicyKeyFP, s.NextPolicyKeyFP = keyFP(st.PolicyKey), keyFP(st.NextPolicyKey)
 	}
 	return s
 }
@@ -295,6 +301,9 @@ func (m *Managed) reportLocked(ctx context.Context) {
 		Overridden:     m.status.Overridden,
 		Refused:        m.status.Refused,
 		Error:          m.status.LastError,
+
+		PolicyKeyFP:     keyFP(st.PolicyKey),
+		NextPolicyKeyFP: keyFP(st.NextPolicyKey),
 	}
 	withBlocks := m.status.BlockSummary
 	m.statusLock.Unlock()
@@ -386,11 +395,7 @@ func (m *Managed) storedPolicy() (*policy.Policy, error) {
 	if err != nil {
 		return nil, err
 	}
-	pk, err := m.dir.policyKey(st)
-	if err != nil {
-		return nil, fmt.Errorf("pinned policy key: %w", err)
-	}
-	p, err := policy.Verify(data, pk, st.ComputerID)
+	p, _, err := verifyPinned(st, data)
 	if err != nil {
 		return nil, err
 	}
@@ -398,12 +403,31 @@ func (m *Managed) storedPolicy() (*policy.Policy, error) {
 	return p, err
 }
 
-func (m *Managed) verifyAndApply(st *State, data []byte, store, withProfiles bool) error {
-	pk, err := m.dir.policyKey(st)
+// verifyPinned verifies a policy with the pinned policy key or, while the
+// server rotates its key, with the next one; promoted tells that the next
+// key signed it.
+func verifyPinned(st *State, data []byte) (p *policy.Policy, promoted bool, err error) {
+	pk, err := jess.RecipientFromTextFormat(st.PolicyKey)
 	if err != nil {
-		return fmt.Errorf("pinned policy key: %w", err)
+		return nil, false, fmt.Errorf("pinned policy key: %w", err)
 	}
-	p, err := policy.Verify(data, pk, st.ComputerID)
+	p, err = policy.Verify(data, pk, st.ComputerID)
+	if err == nil || st.NextPolicyKey == "" {
+		return p, false, err
+	}
+	next, nextErr := jess.RecipientFromTextFormat(st.NextPolicyKey)
+	if nextErr != nil {
+		return nil, false, err
+	}
+	p, nextErr = policy.Verify(data, next, st.ComputerID)
+	if nextErr != nil {
+		return nil, false, err
+	}
+	return p, true, nil
+}
+
+func (m *Managed) verifyAndApply(st *State, data []byte, store, withProfiles bool) error {
+	p, promoted, err := verifyPinned(st, data)
 	if err != nil {
 		return fmt.Errorf("policy refused: %w", err)
 	}
@@ -439,9 +463,18 @@ func (m *Managed) verifyAndApply(st *State, data []byte, store, withProfiles boo
 	}
 	st.AppliedVersion = p.Version
 	if pins.OfflineKey != "" && st.OfflineKey == "" {
-		log.Infof("managed: pinned the offline key %s", offlineKeyFP(pins.OfflineKey))
+		log.Infof("managed: pinned the offline key %s", keyFP(pins.OfflineKey))
 	}
 	st.Pins = pins
+	if promoted {
+		log.Infof("managed: the server rotated its policy key, now pinned: %s", keyFP(st.NextPolicyKey))
+		st.PolicyKey = st.NextPolicyKey
+	}
+	// The next key comes from a policy signed with a pinned key.
+	st.NextPolicyKey = p.NextPolicyKey
+	if st.NextPolicyKey == st.PolicyKey {
+		st.NextPolicyKey = ""
+	}
 	if withProfiles {
 		st.AppliedProfilesHash = hash
 	}

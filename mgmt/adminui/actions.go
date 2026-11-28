@@ -312,7 +312,7 @@ func (ui *UI) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	ui.audit(r, "token.create", group, "valid "+valid.String())
 	command := fmt.Sprintf("portmaster-core manage enroll --server %s --token %s \\\n  --server-fp %s \\\n  --policy-key-fp %s",
-		serverURL, token, ui.cfg.ServerFP, ui.cfg.PolicyKeyFP)
+		serverURL, token, ui.cfg.ServerFP, ui.policyKeyFP())
 	offlineFP, err := ui.offlineKeyFP()
 	if err != nil {
 		ui.log.Error("read offline key", "err", err)
@@ -369,4 +369,12 @@ func (ui *UI) handleComputerRevoke(w http.ResponseWriter, r *http.Request) {
 		ui.audit(r, "computer.revoke", id, "")
 		redirect(w, r, computerPath(id), "computer-revoked")
 	}
+}
+
+// policyKeyFP returns the fingerprint of the policy key in use.
+func (ui *UI) policyKeyFP() string {
+	if ui.cfg.CurrentPolicyKeyFP != nil {
+		return ui.cfg.CurrentPolicyKeyFP()
+	}
+	return ui.cfg.PolicyKeyFP
 }

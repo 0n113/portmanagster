@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/safing/jess"
@@ -56,6 +57,9 @@ type Server struct {
 	PolicyPub string
 	Log       *slog.Logger
 	Now       func() time.Time
+	keyMu     sync.Mutex
+	cached    *policyKeys
+
 	// Notify gets the raised and resolved alerts, e.g. Webhook.Notify; nil
 	// if there are no notifications.
 	Notify func([]AlertEvent)
@@ -195,7 +199,8 @@ func trimNL(b []byte) []byte {
 // Fingerprints returns the fingerprints clients pin at enrollment.
 func (s *Server) Fingerprints() (serverCert, policyKey string, err error) {
 	serverCert = policy.Fingerprint(s.ServerCert.Certificate[0])
-	policyKey, err = policy.KeyFingerprint(s.PolicyKey)
+	key, _, _ := s.keys()
+	policyKey, err = policy.KeyFingerprint(key)
 	return serverCert, policyKey, err
 }
 
@@ -259,20 +264,30 @@ func (s *Server) PolicyFor(c *Computer, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	chain, err := ReadOfflineChain(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+	key, _, nextPub := s.keys()
 	if offlineKey != "" {
 		// Offline signing: only the signed group policy, whose content the
 		// server cannot change, wrapped for the computer.
 		if len(g.Signed) == 0 {
 			return nil, fmt.Errorf("group %s: %w", g.Name, ErrNoSignedPolicy)
 		}
+		if !SignedWith(g, offlineKey) {
+			return nil, fmt.Errorf("group %s: %w", g.Name, ErrSignedOldKey)
+		}
 		return policy.Sign(&policy.Policy{
-			Version:    seq,
-			Issued:     now.UTC().Truncate(time.Second),
-			Computer:   c.ID,
-			Group:      g.Name,
-			Signed:     g.Signed,
-			OfflineKey: offlineKey,
-		}, s.PolicyKey)
+			Version:       seq,
+			Issued:        now.UTC().Truncate(time.Second),
+			Computer:      c.ID,
+			Group:         g.Name,
+			Signed:        g.Signed,
+			OfflineKey:    offlineKey,
+			OfflineChain:  chain,
+			NextPolicyKey: nextPub,
+		}, key)
 	}
 	return policy.Sign(&policy.Policy{
 		Version:  seq,
@@ -284,8 +299,10 @@ func (s *Server) PolicyFor(c *Computer, now time.Time) ([]byte, error) {
 		Rules:    g.Rules,
 		Profiles: g.Profiles,
 
-		BlockSummary: g.BlockSummary,
-	}, s.PolicyKey)
+		BlockSummary:  g.BlockSummary,
+		OfflineChain:  chain,
+		NextPolicyKey: nextPub,
+	}, key)
 }
 
 // notify passes alert events to Notify and logs them.
@@ -357,12 +374,14 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		// signed policy.
 		s.Log.Error("read offline key", "err", err)
 	}
+	_, pub, nextPub := s.keys()
 	writeJSON(w, http.StatusOK, &policy.EnrollResponse{
-		ComputerID:  c.ID,
-		Certificate: string(certPEM(certDER)),
-		CA:          string(certPEM(s.CA.Cert.Raw)),
-		PolicyKey:   s.PolicyPub,
-		OfflineKey:  offlineKey,
+		ComputerID:    c.ID,
+		Certificate:   string(certPEM(certDER)),
+		CA:            string(certPEM(s.CA.Cert.Raw)),
+		PolicyKey:     pub,
+		OfflineKey:    offlineKey,
+		NextPolicyKey: nextPub,
 	})
 }
 
@@ -467,7 +486,8 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 // so that a client can check them against its pins before it uses the
 // enrollment token.
 func (s *Server) handlePolicyKey(w http.ResponseWriter, _ *http.Request) {
-	keys := map[string]string{"policyKey": s.PolicyPub}
+	_, pub, _ := s.keys()
+	keys := map[string]string{"policyKey": pub}
 	offlineKey, err := s.OfflineKey()
 	if err != nil {
 		s.Log.Error("read offline key", "err", err)

@@ -90,6 +90,7 @@ var serveCmd = &cobra.Command{
 		ui, err := adminui.New(adminui.Config{
 			Store: s.Store, URL: adminURL, Logger: logger.With("part", "admin-ui"),
 			ClientURL: clientURL, ServerFP: certFP, PolicyKeyFP: keyFP, DataDir: dataDir,
+			CurrentPolicyKeyFP: s.PolicyKeyFP,
 		})
 		if err != nil {
 			return err
