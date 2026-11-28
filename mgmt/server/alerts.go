@@ -27,6 +27,7 @@ const (
 	AlertCert         = "certificate"
 	AlertMalware      = "malware"
 	AlertNewApp       = "new-app"
+	AlertDenials      = "denials"
 )
 
 // Levels of alerts, from low to high.
@@ -59,6 +60,9 @@ const (
 	MalwareList = "MAL"
 	// DefaultSilentAfter is the silent threshold of new groups.
 	DefaultSilentAfter = 24 * time.Hour
+	// DefaultDenialAlert is the denials threshold of new groups: blocked
+	// connections of one app on one computer within an hour.
+	DefaultDenialAlert = 500
 	// DefaultAlertRetention is how long the server keeps resolved and
 	// acknowledged alerts.
 	DefaultAlertRetention = 90 * 24 * time.Hour
@@ -92,7 +96,7 @@ var conditionKinds = []string{AlertSilent, AlertInterception, AlertProblems, Ale
 // AlertKinds are all kinds of alerts, for filters.
 var AlertKinds = []string{
 	AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden,
-	AlertClock, AlertCert, AlertMalware, AlertNewApp,
+	AlertClock, AlertCert, AlertMalware, AlertNewApp, AlertDenials,
 }
 
 // AlertStates are the state filters of AlertFilter.
@@ -162,6 +166,22 @@ func (s *Store) SetGroupSilentAfter(name string, d time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.exec(`UPDATE groups SET silent_after = ? WHERE name = ?`, int64(d/time.Second), name)
+	if err != nil {
+		return err
+	}
+	if s.conn.Changes() == 0 {
+		return fmt.Errorf("group %s: %w", name, ErrNotFound)
+	}
+	return nil
+}
+
+// SetGroupDenialAlert sets the denials threshold of a group; zero turns the
+// denials alert off. It is not part of the policy.
+func (s *Store) SetGroupDenialAlert(name string, n int) error {
+	n = max(n, 0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.exec(`UPDATE groups SET denial_alert = ? WHERE name = ?`, n, name)
 	if err != nil {
 		return err
 	}
@@ -356,12 +376,78 @@ func (s *Store) EvaluateReport(c *Computer, r *policy.Report, now time.Time) (ev
 		}
 	}
 
+	events, err = s.checkDenials(events, c, r.Blocks, now)
+	if err != nil {
+		return nil, err
+	}
+
 	newApps, err := s.addApps(c.ID, r.Apps, now)
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range newApps {
 		ev, err := s.raise(c.ID, AlertNewApp, a.ID, LevelInfo, "New app with network access: "+a.Name, 0, now)
+		if err != nil {
+			return nil, err
+		}
+		if ev != nil {
+			events = append(events, *ev)
+		}
+	}
+	return events, nil
+}
+
+// checkDenials raises a denials alert for every app of the summary whose
+// blocked connections in the current hour passed the threshold of the group
+// with this report. The summary is already added to the blocks. The caller
+// holds the lock.
+func (s *Store) checkDenials(events []AlertEvent, c *Computer, blocks []policy.Block, now time.Time) ([]AlertEvent, error) {
+	if len(blocks) == 0 {
+		return events, nil
+	}
+	g, err := s.group(c.Group)
+	if errors.Is(err, ErrNotFound) || err == nil && g.DenialAlert <= 0 {
+		return events, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	added := map[string]int64{}
+	var apps []string
+	for _, b := range blocks {
+		if _, ok := added[b.App]; !ok {
+			apps = append(apps, b.App)
+		}
+		added[b.App] += int64(b.Count)
+	}
+	threshold := int64(g.DenialAlert)
+	for _, app := range apps {
+		var total, targets int64
+		var top string
+		err := sqlitex.Execute(s.conn, `SELECT SUM(count), COUNT(DISTINCT target),
+				(SELECT target FROM blocks WHERE computer = :c AND hour = :h AND app = :a
+					GROUP BY target ORDER BY SUM(count) DESC, target LIMIT 1)
+			FROM blocks WHERE computer = :c AND hour = :h AND app = :a`, &sqlitex.ExecOptions{
+			Named: map[string]any{":c": c.ID, ":h": now.Truncate(time.Hour).Unix(), ":a": app},
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				total, targets, top = stmt.ColumnInt64(0), stmt.ColumnInt64(1), stmt.ColumnText(2)
+				return nil
+			},
+		})
+		if err != nil {
+			return nil, err
+		}
+		// Raise once per hour: when this report crossed the threshold.
+		if total <= threshold || total-added[app] > threshold {
+			continue
+		}
+		name := app
+		if name == "" {
+			name = "unknown app"
+		}
+		msg := fmt.Sprintf("%s: %d connections blocked within an hour (threshold %d), to %d targets, most to %s",
+			name, total, threshold, targets, top)
+		ev, err := s.raise(c.ID, AlertDenials, app, LevelWarning, msg, total, now)
 		if err != nil {
 			return nil, err
 		}

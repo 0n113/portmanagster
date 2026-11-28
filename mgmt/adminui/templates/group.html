@@ -134,6 +134,15 @@ signed with the offline key; the settings, rules and profiles on this page are t
   <span class="hint">e.g. 24h or 90m; 0 turns the silent alert off</span>
 </form>
 {{end}}
+<p>An app raises a denials alert when <strong>{{.DenialAlert}}</strong> or more of its connections on one computer were blocked within an hour{{if not .DenialAlert}} (the denials alert is off){{end}}{{if not .BlockSummary}}; this needs the block summary{{end}}.</p>
+{{if $.CanWrite}}
+<form class="filters" method="post" action="/groups/{{.Name | pathEscape}}/denialalert">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Blocked per hour <input name="count" value="{{.DenialAlert}}" size="6" inputmode="numeric"></label>
+  <button type="submit">Save</button>
+  <span class="hint">e.g. 500; 0 turns the denials alert off</span>
+</form>
+{{end}}
 {{if .Alerts}}
 {{template "alerttable" (alertTable $ .Alerts (printf "/groups/%s" (.Name | pathEscape)))}}
 {{end}}

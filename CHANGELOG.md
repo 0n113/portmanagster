@@ -8,6 +8,11 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Management server: the `denials` alert when one app on one computer has more blocked
+  connections within an hour than the threshold of its group (`group denial-alert`, default
+  500, also on the group page of the admin UI; needs the block summary), and alerts to syslog
+  (`serve --alert-syslog udp://|tcp://|tls://HOST`, RFC 5424 with the webhook JSON, octet
+  counting over TCP and TLS; `alert test-syslog`).
 - Operations of the management server (management phase D4): `backup create` writes a
   consistent backup of the data directory also while the server runs, `backup verify`
   checks one, `restore` moves a checked backup into an empty data directory; enrolled

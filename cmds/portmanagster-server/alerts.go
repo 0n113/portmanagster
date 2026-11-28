@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,9 +28,14 @@ const testName = "test"
 var (
 	errBadDuration = errors.New("invalid duration: use e.g. 24h, 90m or 0")
 	errBadAlertID  = errors.New("invalid alert ID")
+	errBadCount    = errors.New("invalid number: use a whole number from 0")
+	errNoCACerts   = errors.New("no PEM certificates in the file")
 
 	alertWebhook      string
 	alertWebhookLevel string
+	alertSyslog       string
+	alertSyslogLevel  string
+	alertSyslogCA     string
 	alertRetention    time.Duration
 	alertFilter       server.AlertFilter
 )
@@ -46,6 +53,24 @@ e.g. 24h (the default) or 2h. 0 turns the alert off for the group.`,
 		}
 		return audited("group.silentafter", args[0], d.String(), func(s *server.Store) error {
 			return s.SetGroupSilentAfter(args[0], d)
+		})
+	},
+}
+
+var groupDenialAlertCmd = &cobra.Command{
+	Use:   "denial-alert NAME COUNT",
+	Short: "Set how many blocked connections of one app within an hour raise an alert (0 turns it off)",
+	Long: `Set how many blocked connections of one app on one computer within an hour
+raise the denials alert, e.g. 500 (the default). 0 turns the alert off for
+the group. Needs the block summary of the group.`,
+	Args: cobra.ExactArgs(2),
+	RunE: func(_ *cobra.Command, args []string) error {
+		n, err := strconv.Atoi(args[1])
+		if err != nil || n < 0 {
+			return fmt.Errorf("%w: %q", errBadCount, args[1])
+		}
+		return audited("group.denialalert", args[0], strconv.Itoa(n), func(s *server.Store) error {
+			return s.SetGroupDenialAlert(args[0], n)
 		})
 	},
 }
@@ -115,11 +140,7 @@ var alertTestWebhookCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		now := time.Now().UTC().Truncate(time.Second)
-		err = hook.Send(cmd.Context(), server.AlertEvent{Event: server.EventRaised, Alert: server.Alert{
-			Hostname: testName, Group: testName, Kind: testName, Level: server.LevelInfo,
-			Message: "Test alert of portmanagster-server", First: now, Last: now, Count: 1, State: server.StateNew,
-		}})
+		err = hook.Send(cmd.Context(), testAlert())
 		if err != nil {
 			return err
 		}
@@ -128,17 +149,79 @@ var alertTestWebhookCmd = &cobra.Command{
 	},
 }
 
+var alertTestSyslogCmd = &cobra.Command{
+	Use:   "test-syslog URL",
+	Short: "Send a test alert to a syslog server (udp://, tcp:// or tls://HOST[:PORT])",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		l, err := newSyslog(args[0], server.LevelInfo, nil)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		err = l.Send(cmd.Context(), testAlert())
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "test alert sent to %s\n", l.Addr())
+		return nil
+	},
+}
+
+// testAlert is the alert of test-webhook and test-syslog.
+func testAlert() server.AlertEvent {
+	now := time.Now().UTC().Truncate(time.Second)
+	return server.AlertEvent{Event: server.EventRaised, Alert: server.Alert{
+		Hostname: testName, Group: testName, Kind: testName, Level: server.LevelInfo,
+		Message: "Test alert of portmanagster-server", First: now, Last: now, Count: 1, State: server.StateNew,
+	}}
+}
+
+// newSyslog returns the syslog sender with the CA file of --alert-syslog-ca.
+func newSyslog(rawURL, level string, logger *slog.Logger) (*server.Syslog, error) {
+	var cfg *tls.Config
+	if alertSyslogCA != "" {
+		pem, err := os.ReadFile(alertSyslogCA)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("%s: %w", alertSyslogCA, errNoCACerts)
+		}
+		cfg = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	return server.NewSyslog(rawURL, level, cfg, logger)
+}
+
 // setupAlerts starts the webhook, the silent check and the pruning of old
 // alerts for serve.
 func setupAlerts(ctx context.Context, s *server.Server, logger *slog.Logger) error {
+	var notify []func([]server.AlertEvent)
 	if alertWebhook != "" {
 		hook, err := server.NewWebhook(alertWebhook, alertWebhookLevel, logger.With("part", "webhook"))
 		if err != nil {
 			return err
 		}
-		s.Notify = hook.Notify
+		notify = append(notify, hook.Notify)
 		go hook.Run(ctx)
 		logger.Info("sending alerts to the webhook", "host", hook.Host(), "level", alertWebhookLevel)
+	}
+	if alertSyslog != "" {
+		l, err := newSyslog(alertSyslog, alertSyslogLevel, logger.With("part", "syslog"))
+		if err != nil {
+			return err
+		}
+		notify = append(notify, l.Notify)
+		go l.Run(ctx)
+		logger.Info("sending alerts to syslog", "addr", l.Addr(), "level", alertSyslogLevel)
+	}
+	if len(notify) > 0 {
+		s.Notify = func(events []server.AlertEvent) {
+			for _, n := range notify {
+				n(events)
+			}
+		}
 	}
 	go checkAlerts(ctx, s, logger)
 	return nil
@@ -174,6 +257,9 @@ func checkAlerts(ctx context.Context, s *server.Server, logger *slog.Logger) {
 func init() {
 	serveCmd.Flags().StringVar(&alertWebhook, "alert-webhook", "", "URL that gets every raised and resolved alert as JSON (POST)")
 	serveCmd.Flags().StringVar(&alertWebhookLevel, "alert-webhook-level", server.LevelInfo, "lowest level sent to the webhook: info, warning or critical")
+	serveCmd.Flags().StringVar(&alertSyslog, "alert-syslog", "", "syslog server that gets every raised and resolved alert (RFC 5424): udp://, tcp:// or tls://HOST[:PORT][?facility=local0]")
+	serveCmd.Flags().StringVar(&alertSyslogLevel, "alert-syslog-level", server.LevelInfo, "lowest level sent to syslog: info, warning or critical")
+	serveCmd.Flags().StringVar(&alertSyslogCA, "alert-syslog-ca", "", "PEM file with the CA of a tls:// syslog server (default: the system roots)")
 	serveCmd.Flags().DurationVar(&alertRetention, "alert-retention", server.DefaultAlertRetention, "how long resolved and acknowledged alerts are kept")
 	alertsCmd.Flags().StringVar(&alertFilter.State, "state", server.StateOpen, "state: "+strings.Join(server.AlertStates, ", "))
 	alertsCmd.Flags().StringVar(&alertFilter.Group, "group", "", "only computers of this group")
@@ -181,7 +267,8 @@ func init() {
 	alertsCmd.Flags().StringVar(&alertFilter.Kind, "kind", "", "only this kind: "+strings.Join(server.AlertKinds, ", "))
 	alertsCmd.Flags().StringVar(&alertFilter.MinLevel, "level", "", "only this level and above: info, warning, critical")
 	alertsCmd.Flags().IntVar(&alertFilter.Limit, "limit", 50, "maximum number of rows")
-	groupCmd.AddCommand(groupSilentAfterCmd)
-	alertCmd.AddCommand(alertAckCmd, alertTestWebhookCmd)
+	groupCmd.AddCommand(groupSilentAfterCmd, groupDenialAlertCmd)
+	alertCmd.AddCommand(alertAckCmd, alertTestWebhookCmd, alertTestSyslogCmd)
+	alertTestSyslogCmd.Flags().StringVar(&alertSyslogCA, "ca", "", "PEM file with the CA of a tls:// syslog server (default: the system roots)")
 	rootCmd.AddCommand(alertsCmd, alertCmd)
 }

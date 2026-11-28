@@ -210,6 +210,72 @@ func TestMalwareAlerts(t *testing.T) {
 	}
 }
 
+func TestDenialAlerts(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_800_000_000, 0).UTC().Truncate(time.Hour)
+	s, c := alertStore(t, now)
+	err := s.SetGroupDenialAlert(groupOffice, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := func(at time.Time, blocks ...policy.Block) []AlertEvent {
+		t.Helper()
+		r := &policy.Report{Type: policy.TypeReport, Blocks: blocks}
+		err := s.SaveReport(c.ID, r, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := s.EvaluateReport(c, r, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return events
+	}
+	blocked := func(app, target string, n int) policy.Block {
+		return policy.Block{App: app, Reason: "filter/endpoints", Target: target, Count: n}
+	}
+
+	// At the threshold: no alert; other apps do not add up.
+	events := report(now, blocked(appCurl, "a.example", 60), blocked(appFirefox, "b.example", 90))
+	events = append(events, report(now.Add(time.Minute), blocked(appCurl, "c.example", 40))...)
+	if len(events) != 0 {
+		t.Fatalf("at the threshold: %v", kinds(events))
+	}
+	// Crossing it raises one alert with the hour's count and targets.
+	events = report(now.Add(2*time.Minute), blocked(appCurl, "a.example", 5))
+	if len(events) != 1 {
+		t.Fatalf("crossing: %v", kinds(events))
+	}
+	a := events[0].Alert
+	if a.Kind != AlertDenials || a.Level != LevelWarning || a.Subject != appCurl || a.Count != 105 ||
+		!strings.Contains(a.Message, "105 connections") || !strings.Contains(a.Message, "2 targets, most to a.example") {
+		t.Fatalf("alert: %+v", a)
+	}
+	// Further blocks in the same hour raise nothing, even after an ack.
+	_, _ = s.AckAlerts([]int64{a.ID}, "cli", now)
+	events = report(now.Add(3*time.Minute), blocked(appCurl, "a.example", 500))
+	if len(events) != 0 {
+		t.Fatalf("same hour: %v", kinds(events))
+	}
+	// The next hour starts again from zero.
+	events = report(now.Add(time.Hour), blocked(appCurl, "a.example", 101))
+	if len(events) != 1 || events[0].Alert.ID == a.ID {
+		t.Fatalf("next hour: %v", kinds(events))
+	}
+	// Zero turns the alert off.
+	err = s.SetGroupDenialAlert(groupOffice, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events = report(now.Add(2*time.Hour), blocked(appFirefox, "b.example", 1000))
+	if len(events) != 0 {
+		t.Fatalf("off: %v", kinds(events))
+	}
+	if s.SetGroupDenialAlert("nope", 5) == nil {
+		t.Fatal("unknown group accepted")
+	}
+}
+
 func TestNewAppAlerts(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_800_000_000, 0).UTC()
