@@ -79,7 +79,6 @@ Release: $rpm_release
 Summary: Management server for portmanagster (Portmaster) computers
 License: GPL-3.0-only
 URL: https://github.com/0n113/portmanagster
-BuildArch: $rpm_arch
 Requires: systemd
 %global debug_package %{nil}
 %global __strip /bin/true
