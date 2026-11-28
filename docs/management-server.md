@@ -8,11 +8,12 @@ see [Phase B plan](#phase-b-plan)). Phase C done (see [Phase C plan](#phase-c-pl
 with accounts, login, audit log, all pages and the write actions of the command line (see
 [Admin web UI](#admin-web-ui)), the opt-in summaries of blocked connections (see
 [Block summaries](#block-summaries)), and alerts with a webhook (see
-[Alerts and webhook](#alerts-and-webhook)). Phase D in progress (see
-[Phase D plan](#phase-d-plan)): D1, offline signing of the group policies, is done (see
+[Alerts and webhook](#alerts-and-webhook)). Phase D done (see
+[Phase D plan](#phase-d-plan)): D1, offline signing of the group policies (see
 [Offline signing](#offline-signing)), D2, rotating the offline key and the policy key and
-turning offline signing off (see [Key rotation](#key-rotation)), and D3, renewing the
-certificates and catching clocks that are off (see [Certificates](#certificates)).
+turning offline signing off (see [Key rotation](#key-rotation)), D3, renewing the
+certificates and catching clocks that are off (see [Certificates](#certificates)), and D4,
+backup, restore, packages and upgrades (see [Operations](#operations)).
 This document fixes the architecture and the order of work; details of each phase are settled
 in its PR.
 
@@ -206,6 +207,11 @@ portmanagster-server cert status            # CA, server certificate, client cer
 portmanagster-server cert renew-server [--host pm.example.lan --host 192.0.2.10]
 portmanagster-server serve --client-cert-validity 8760h
 
+# Backup and restore of the data directory (see "Operations").
+portmanagster-server backup create --out pm-backup.tgz      # also while the server runs
+portmanagster-server backup verify pm-backup.tgz
+portmanagster-server --dir /var/lib/portmanagster restore pm-backup.tgz   # empty or missing directory; audited
+
 # Accounts of the admin web UI and the audit log (see "Admin web UI").
 portmanagster-server admin add alice [--role admin|viewer] [--url https://pm.example.lan:8444]
 portmanagster-server admin list
@@ -215,8 +221,8 @@ portmanagster-server audit [--since 24h] [--limit 100]
 ```
 
 The data directory is root-only (0700): `ca.key`, `server.key` and `policy.key` are the
-secrets; `portmanagster.db` holds groups, token hashes and computers. Back it up with the
-tools from step 3. The admin commands open the database directly, so they run on the server
+secrets; `portmanagster.db` holds groups, token hashes and computers. Back it up with
+`backup create` (see [Operations](#operations)). The admin commands open the database directly, so they run on the server
 host only. Every change through them is recorded in the audit log with the actor `cli`. Policy versions come from one sequence that
 increases with every change of a group or an enrollment.
 
@@ -519,6 +525,93 @@ versions are signing times: `group export` adds the published version, and `sign
 higher one and warns when the published version is later than its own clock, so an admin
 computer with a clock behind cannot produce a version the computers refuse as older.
 
+## Operations
+
+### Packages
+
+`packaging/server/build-packages.sh VERSION [GOARCH...]` builds a .deb and an .rpm of the
+server for amd64 and arm64 (`dist/server/`); the workflow `server-packages` builds them for
+every change and attaches them to a release. The packages install
+`/usr/bin/portmanagster-server`, the systemd unit `portmanagster-server.service` and
+`/etc/default/portmanagster-server` (a config file, kept on upgrades). They do not start
+anything on install:
+
+```bash
+sudo apt install ./portmanagster-server_1.2.0-1_amd64.deb    # or: sudo rpm -i --nosignature portmanagster-server-1.2.0-1.x86_64.rpm
+sudo portmanagster-server --dir /var/lib/portmanagster init --host pm.example.lan --host 192.168.1.10
+sudoedit /etc/default/portmanagster-server                    # PORTMANAGSTER_ARGS: listen addresses, --client-url, --alert-webhook
+sudo systemctl enable --now portmanagster-server
+```
+
+The service runs as root (the commands on the host open the same root-only directory) but
+without any capability, with `NoNewPrivileges`, a read-only system except
+`/var/lib/portmanagster`, a private `/tmp` and a filter of system calls. It starts only when
+the data directory holds `ca.crt`, so an install without `init` does nothing. The admin UI
+listens on `127.0.0.1:8444` by default; reach it with an SSH tunnel
+(`ssh -L 8444:127.0.0.1:8444 pm.example.lan`) or change the address and `--client-url`.
+The packages are not signed: rpm 6 (Fedora 45 and later) refuses them without
+`--nosignature`; check the SHA-256 of the release instead.
+Removing the package stops the service; a purge keeps `/var/lib/portmanagster`, which holds
+the keys of all enrolled computers.
+
+### Backup
+
+`backup create --out FILE` writes a tar.gz with the database (a consistent copy with
+`VACUUM INTO`, so the server can keep running), the CA, the server certificate and the
+policy keys, the previous and next keys of a rotation, the offline public key and its chain,
+and a manifest with a SHA-256 hash of each file. The file is created with mode 0600 and
+holds the private keys of the CA and of the policy: whoever has it can impersonate the
+server. Keep it encrypted and away from the server (e.g. `backup create --out - | age -r ...`
+or restic). The offline key is not on the server and not in the backup; keep it on the
+admin computer and back it up there.
+
+`backup verify FILE` restores the backup into a temporary directory and checks it: hashes,
+required files, the keys and certificates load, and SQLite's integrity check. Run it after
+every backup job, e.g. a systemd timer:
+
+```bash
+portmanagster-server backup create --out /var/backups/pm-$(date +%F).tgz
+portmanagster-server backup verify /var/backups/pm-$(date +%F).tgz
+```
+
+A backup is as old as its last run: computers enrolled after it are unknown to the restored
+server and must enroll again; policy changes after it are lost (see below).
+
+### Restore on a new host
+
+1. Stop the old server if it still runs (`systemctl stop portmanagster-server`).
+2. Install the package on the new host, do not run `init`.
+3. `portmanagster-server --dir /var/lib/portmanagster restore FILE`. The directory must be
+   missing or empty. The backup is checked like `backup verify` in a temporary directory and
+   moved into place only when it is complete; the audit log records `server.restore`.
+4. Give the new host the DNS name or address of the old one (the computers check the
+   server certificate against the CA and the host name they enrolled with). With a new name,
+   `cert renew-server --host NEW` issues a certificate for it, but the computers still use
+   the old URL: they must enroll again unless the old name points to the new host.
+5. `systemctl enable --now portmanagster-server`. The computers keep their certificates,
+   their pinned policy key and offline key, and continue with their next pull; `computer
+   list` shows them as they report.
+
+Policy versions come from the database. If the backup is older than the last policy change,
+a computer refuses the older version with its next pull and keeps its policy; its report
+moves the sequence of the server above its version, so the pull after that applies the
+policy of the restored server. The refused pull raises the `error` alert, which resolves with the next
+good pull. Repeat changes made after the backup. With offline signing,
+the computers keep a newer signed group policy than the one in the backup: publish the
+group again with a new signature.
+
+### Upgrades
+
+- Back up before every upgrade (`backup create`, `backup verify`).
+- Install the new package; it restarts the running service. The schema of the database is
+  migrated on start; new columns are added, none removed.
+- A downgrade after an upgrade that added columns is not tested; restore the backup taken
+  before the upgrade instead.
+- Clients and server talk a versioned JSON API; new fields are ignored by older clients, so
+  the server can be upgraded before the computers.
+- Enroll commands printed before a renewal of the server certificate carry the old
+  fingerprint; print new ones with `token create`.
+
 ## Phases
 
 | Phase | Content | Done when |
@@ -727,6 +820,8 @@ Phase D hardens the management against a compromised server and makes it easier 
 | D2 | Key rotation: a new offline key announced in a statement signed by the old one; a new policy key announced in the policies before it is used; turning offline signing off with a statement of the offline key. | Unit tests and VM test of a rotation without re-enrolling |
 | D3 | Certificate renewal: client certificates renewed before expiry with overlap on the server, server certificate renewal without a restart (clients check the CA and host name), clock alert and clear errors for a clock far off, signed versions robust against a clock behind. | Unit tests for each edge case; VM test: a client renews a short-lived certificate and keeps pulling across a server certificate renewal |
 | D4 | Operations: backup and restore of the data directory (documented and tested), packages (systemd unit, deb/rpm), upgrade notes. | Restore on a fresh host, computers keep working |
+
+All four steps are done.
 
 ## Security considerations
 

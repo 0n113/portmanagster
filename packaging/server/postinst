@@ -1,0 +1,29 @@
+#!/bin/sh
+# postinst of the .deb; the shared part is also the %post of the .rpm.
+set -e
+
+# BEGIN SHARED
+post_install() {
+	systemctl daemon-reload >/dev/null 2>&1 || :
+	if [ ! -e /var/lib/portmanagster/ca.crt ]; then
+		cat <<'MSG'
+portmanagster-server installed. Initialize the server, then start it:
+  portmanagster-server --dir /var/lib/portmanagster init --host <DNS name or IP of the server>
+  editor /etc/default/portmanagster-server
+  systemctl enable --now portmanagster-server
+MSG
+	fi
+}
+post_upgrade() {
+	systemctl daemon-reload >/dev/null 2>&1 || :
+	# The database is migrated when the new version starts.
+	systemctl try-restart portmanagster-server.service >/dev/null 2>&1 || :
+}
+# END SHARED
+
+case "$1" in
+configure)
+	if [ -n "$2" ]; then post_upgrade; else post_install; fi
+	;;
+esac
+exit 0
