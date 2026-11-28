@@ -581,6 +581,13 @@ func (s *Store) SaveReport(id string, r *policy.Report, now time.Time) (err erro
 	if s.conn.Changes() == 0 {
 		return fmt.Errorf("computer %s: %w", id, ErrNotFound)
 	}
+	// A computer ahead of the sequence (a server restored from an older
+	// backup) would refuse the policies as a rollback: continue above it.
+	err = s.exec(`UPDATE meta SET value = ? WHERE key = 'policy_seq' AND value < ?`,
+		int64(r.AppliedVersion)+1, int64(r.AppliedVersion)) //nolint:gosec // See above.
+	if err != nil {
+		return err
+	}
 	return s.addBlocks(id, r.Blocks, now)
 }
 

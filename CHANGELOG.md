@@ -8,6 +8,12 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Operations of the management server (management phase D4): `backup create` writes a
+  consistent backup of the data directory also while the server runs, `backup verify`
+  checks one, `restore` moves a checked backup into an empty data directory; enrolled
+  computers keep working with a restored server on a new host. Packages (.deb and .rpm for
+  amd64 and arm64) with a hardened systemd unit and `/etc/default/portmanagster-server`;
+  upgrade notes in docs/management-server.md.
 - Certificate renewal on the management server (management phase D3): clients renew their
   certificate when a third of its validity is left (`serve --client-cert-validity`, default
   one year); the server keeps the previous one valid until the new one is used.

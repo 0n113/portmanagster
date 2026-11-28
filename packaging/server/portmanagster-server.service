@@ -1,0 +1,50 @@
+[Unit]
+Description=portmanagster management server
+Documentation=https://github.com/0n113/portmanagster/blob/development/docs/management-server.md
+After=network-online.target
+Wants=network-online.target
+# Initialize first: portmanagster-server --dir /var/lib/portmanagster init --host <name>
+ConditionPathExists=/var/lib/portmanagster/ca.crt
+
+[Service]
+Type=simple
+Environment=PORTMANAGSTER_ARGS=
+EnvironmentFile=-/etc/default/portmanagster-server
+ExecStart=/usr/bin/portmanagster-server --dir /var/lib/portmanagster serve $PORTMANAGSTER_ARGS
+Restart=on-failure
+RestartSec=5
+
+# The data directory holds the CA, the keys and the database: root only.
+# The admin commands run as root on the same directory.
+StateDirectory=portmanagster
+StateDirectoryMode=0700
+UMask=0077
+
+# Root without capabilities: the ports are above 1024 and the files are
+# owned by root.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,79 @@
+name: Server packages
+
+# Builds the .deb and .rpm of portmanagster-server and installs the .deb in a
+# container to check the package scripts. The packages are workflow artifacts;
+# workflow_dispatch with a tag also attaches them to that GitHub release.
+
+on:
+  pull_request:
+    paths:
+      - 'cmds/portmanagster-server/**'
+      - 'mgmt/**'
+      - 'packaging/server/**'
+      - '.github/workflows/server-packages.yml'
+    branches:
+      - development
+      - main
+  push:
+    paths:
+      - 'cmds/portmanagster-server/**'
+      - 'mgmt/**'
+      - 'packaging/server/**'
+      - '.github/workflows/server-packages.yml'
+    branches:
+      - development
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.1.0) to build and attach the packages to'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Build server packages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '^1.27'
+
+      - name: Install rpmbuild
+        run: sudo apt-get update && sudo apt-get install -y rpm
+
+      - name: Build packages
+        run: packaging/server/build-packages.sh "${VERSION}" amd64 arm64
+        env:
+          VERSION: ${{ inputs.tag || '0.0.0-ci' }}
+
+      - name: Install the .deb and run the server
+        run: |
+          docker run --rm -v "$PWD/dist/server:/pkg:ro" debian:stable-slim sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq /pkg/portmanagster-server_*_amd64.deb
+            portmanagster-server --dir /var/lib/portmanagster init --host 127.0.0.1
+            portmanagster-server --dir /var/lib/portmanagster backup create --out /tmp/b.tgz
+            portmanagster-server backup verify /tmp/b.tgz
+            dpkg -r portmanagster-server
+            test -e /var/lib/portmanagster/ca.crt
+          '
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: portmanagster-server-packages
+          path: dist/server/*
+
+      - name: Attach to the release
+        if: inputs.tag != ''
+        run: gh release upload "${TAG}" dist/server/* --clobber --repo "${GITHUB_REPOSITORY}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+systemctl daemon-reload >/dev/null 2>&1 || :
+if [ "$1" = purge ] && [ -d /var/lib/portmanagster ]; then
+	# The data directory holds the CA and the keys the computers trust: it is
+	# never removed by the package manager.
+	echo "/var/lib/portmanagster is kept (CA, keys, database); remove it by hand if it is no longer needed."
+fi
+exit 0
