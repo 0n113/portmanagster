@@ -47,7 +47,11 @@ is taken over.
                             sign --key offline.key office.json  (admin computer)
                             group publish NAME office.signed.json (server)
 
-Until a group has a signed policy, its computers keep their last policy.`,
+Until a group has a signed policy, its computers keep their last policy.
+
+Rotate the key with offline-key rotate (admin computer) and offline-key
+apply (server); turn offline signing off with offline-key off and apply. The
+statements are signed with the current key; the computers follow them.`,
 }
 
 var offlineKeyCreateCmd = &cobra.Command{
@@ -55,42 +59,49 @@ var offlineKeyCreateCmd = &cobra.Command{
 	Short: "Create an offline key (run on the admin computer, not on the server)",
 	Args:  cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
-		if offlineOut == "" {
-			return errors.New("--out is required") //nolint:err113 // CLI usage error.
-		}
-		for _, path := range []string{offlineOut, offlineOut + ".pub"} {
-			if _, err := os.Stat(path); err == nil { //nolint:noinlineerr // Existence check.
-				return fmt.Errorf("%s: %w", path, errFileExists)
-			}
-		}
-		key, err := policy.GenerateKey("portmanagster offline")
-		if err != nil {
-			return err
-		}
-		secret, err := key.Backup(false)
-		if err != nil {
-			return err
-		}
-		pub, err := key.Export(false)
-		if err != nil {
-			return err
-		}
-		_, fp, err := server.ParseOfflineKey(pub)
-		if err != nil {
-			return err
-		}
-		err = os.WriteFile(offlineOut, []byte(secret+"\n"), 0o600)
-		if err != nil {
-			return err
-		}
-		err = os.WriteFile(offlineOut+".pub", []byte(pub+"\n"), 0o644) //nolint:gosec // A public key.
-		if err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(os.Stdout, "offline key:  %s (secret, keep it off the server)\npublic key:   %s.pub\nfingerprint:  %s\n",
-			offlineOut, offlineOut, fp)
-		return nil
+		_, err := createOfflineKey(offlineOut)
+		return err
 	},
+}
+
+// createOfflineKey writes a new offline key to out and its public key to
+// out.pub, prints them and returns the public key.
+func createOfflineKey(out string) (string, error) {
+	if out == "" {
+		return "", errors.New("--out is required") //nolint:err113 // CLI usage error.
+	}
+	for _, path := range []string{out, out + ".pub"} {
+		if _, err := os.Stat(path); err == nil { //nolint:noinlineerr // Existence check.
+			return "", fmt.Errorf("%s: %w", path, errFileExists)
+		}
+	}
+	key, err := policy.GenerateKey("portmanagster offline")
+	if err != nil {
+		return "", err
+	}
+	secret, err := key.Backup(false)
+	if err != nil {
+		return "", err
+	}
+	pub, err := key.Export(false)
+	if err != nil {
+		return "", err
+	}
+	_, fp, err := server.ParseOfflineKey(pub)
+	if err != nil {
+		return "", err
+	}
+	err = os.WriteFile(out, []byte(secret+"\n"), 0o600)
+	if err != nil {
+		return "", err
+	}
+	err = os.WriteFile(out+".pub", []byte(pub+"\n"), 0o644) //nolint:gosec // A public key.
+	if err != nil {
+		return "", err
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "offline key:  %s (secret, keep it off the server)\npublic key:   %s.pub\nfingerprint:  %s\n",
+		out, out, fp)
+	return pub, nil
 }
 
 var offlineKeySetCmd = &cobra.Command{
@@ -189,13 +200,9 @@ as the export comes from the server. The version is the signing time.`,
 		if err != nil {
 			return err
 		}
-		keyText, err := os.ReadFile(signKeyFile)
+		key, err := readSecretKey(signKeyFile)
 		if err != nil {
 			return err
-		}
-		key, err := jess.SenderFromTextFormat(strings.TrimSpace(string(keyText)))
-		if err != nil {
-			return fmt.Errorf("offline key: %w", err)
 		}
 		printGroupPolicy(os.Stderr, gp)
 		if !signYes {
@@ -250,6 +257,22 @@ var groupPublishCmd = &cobra.Command{
 		_, _ = fmt.Fprintf(os.Stdout, "published %s %s, signed %s\n", args[0], detail, gp.Signed.Format(time.DateTime+" MST"))
 		return nil
 	},
+}
+
+// readSecretKey reads a secret offline key file.
+func readSecretKey(path string) (*jess.Signet, error) {
+	if path == "" {
+		return nil, errors.New("--key is required") //nolint:err113 // CLI usage error.
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	key, err := jess.SenderFromTextFormat(strings.TrimSpace(string(text)))
+	if err != nil {
+		return nil, fmt.Errorf("offline key: %w", err)
+	}
+	return key, nil
 }
 
 // printGroupPolicy writes a summary of a group policy for the review

@@ -10,7 +10,8 @@ with accounts, login, audit log, all pages and the write actions of the command 
 [Block summaries](#block-summaries)), and alerts with a webhook (see
 [Alerts and webhook](#alerts-and-webhook)). Phase D in progress (see
 [Phase D plan](#phase-d-plan)): D1, offline signing of the group policies, is done (see
-[Offline signing](#offline-signing)).
+[Offline signing](#offline-signing)), and D2, rotating the offline key and the policy key and
+turning offline signing off (see [Key rotation](#key-rotation)).
 This document fixes the architecture and the order of work; details of each phase are settled
 in its PR.
 
@@ -189,6 +190,15 @@ portmanagster-server offline-key show
 portmanagster-server group export office --out office.json      # server
 portmanagster-server sign --key offline.key office.json         # admin computer; shows the content, asks
 portmanagster-server group publish office office.signed.json    # server; audited
+portmanagster-server offline-key rotate --key offline.key --out offline2.key   # admin computer
+portmanagster-server offline-key off --key offline.key --out off.json          # admin computer
+portmanagster-server offline-key apply offline2.key.rotate.json                # server; audited
+
+# Rotation of the policy key of the server (see "Key rotation"); no restart needed.
+portmanagster-server policy-key rotate
+portmanagster-server policy-key status      # which computers know the next key
+portmanagster-server policy-key commit [--force]
+portmanagster-server policy-key abort
 
 # Accounts of the admin web UI and the audit log (see "Admin web UI").
 portmanagster-server admin add alice [--role admin|viewer] [--url https://pm.example.lan:8444]
@@ -432,7 +442,43 @@ from it and the forms for download and upload (admins only); the Managed status 
 (`manage status`) shows the pinned key. What stays with the server: it picks which signed
 group policy a computer gets (a computer can be moved to another group with its own signed
 policy), it can withhold policies, and it sees the reports. Turning offline signing off again
-needs the clients to drop the pin (phase D2).
+needs a statement signed with the offline key (see [Key rotation](#key-rotation)).
+
+### Key rotation
+
+**Offline key.** A computer never gives up its pinned offline key, except for a key statement
+signed with it:
+
+1. On the admin computer: `offline-key rotate --key offline.key --out offline2.key` writes the
+   new key, `offline2.key.pub` and `offline2.key.rotate.json`, the statement signed with the
+   old key.
+2. On the server: `offline-key apply offline2.key.rotate.json` (audited). The server keeps all
+   statements in `offline.chain` and sends them with every policy; a computer follows the
+   statements signed with its pinned key and pins the new key, also when it was offline for
+   several rotations.
+3. Sign and publish every group with the new key. Published policies signed with the old key
+   are no longer sent (the group page says so); until the new one is published, the computers
+   keep their last policy. To keep that gap short, export and sign all groups with the new key
+   before step 2 and publish them right after it.
+
+`offline-key off --key offline.key --out off.json` and `offline-key apply off.json` turn
+offline signing off the same way: the computers drop their pin and the group settings of the
+server apply directly again. A key that signed a statement or was rotated to cannot be set
+again (its old statements could be replayed); create a new one. Rotation is for a planned
+change of the key: whoever has the old key can also sign a rotation to a key of their own, so
+a stolen offline key needs new enrollments.
+
+**Policy key.** The server signs every policy with its policy key, which the computers pin at
+enrollment. `policy-key rotate` creates the next key (`policy.next.key`); from then on every
+policy names it, signed with the current key, and the computers accept policies signed with
+either key. `policy-key status` lists which computers reported the next key (after their next
+pull); `policy-key commit` refuses while computers are missing, unless `--force`. After the
+commit the server signs with the new key (the old one stays in `policy.old.key`); computers
+pin it with their first policy signed by it. A computer that did not learn the next key
+refuses the policies from then on and must enroll again. The running server picks up rotate,
+commit and abort without a restart; enroll commands printed before the commit carry the old
+fingerprint and no longer work. `manage status` on the client shows `policyKeyFp` and
+`nextPolicyKeyFp`.
 
 ## Phases
 
@@ -639,8 +685,8 @@ Phase D hardens the management against a compromised server and makes it easier 
 | Step | Content | Done when |
 |---|---|---|
 | D1 | Offline signing of the group policies: offline key on an admin computer, `offline-key`, `group export`, `sign`, `group publish`, upload in the UI; the clients pin the key and apply only signed group policies. | Unit tests; VM test: an enrolled computer applies a signed policy, a draft change on the server does not reach it, a server without the offline key cannot push an unsigned policy |
-| D2 | Key rotation: a new offline key signed by the old one; a new policy key and server certificate rolled out through the signed policy; turning offline signing off with the old key's consent. | Unit tests and VM test of a rotation without re-enrolling |
-| D3 | Certificate renewal: client certificates renewed before expiry, server certificate renewal with overlap, clear errors for a clock far off. | Unit tests for each edge case |
+| D2 | Key rotation: a new offline key announced in a statement signed by the old one; a new policy key announced in the policies before it is used; turning offline signing off with a statement of the offline key. | Unit tests and VM test of a rotation without re-enrolling |
+| D3 | Certificate renewal: client certificates renewed before expiry, server certificate renewal with overlap (rolled out through the signed policy like the policy key), clear errors for a clock far off. | Unit tests for each edge case |
 | D4 | Operations: backup and restore of the data directory (documented and tested), packages (systemd unit, deb/rpm), upgrade notes. | Restore on a fresh host, computers keep working |
 
 ## Security considerations

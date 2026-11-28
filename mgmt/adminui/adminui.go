@@ -75,6 +75,9 @@ type Config struct {
 	// ServerFP and PolicyKeyFP are the fingerprints clients pin.
 	ServerFP    string
 	PolicyKeyFP string
+	// CurrentPolicyKeyFP returns the fingerprint of the policy key in use,
+	// which changes with a key rotation; nil uses PolicyKeyFP.
+	CurrentPolicyKeyFP func() string
 	// DataDir is the data directory of the server, for the offline key;
 	// empty turns the offline signing pages off.
 	DataDir string

@@ -65,6 +65,14 @@ type Policy struct {
 	// OfflineKey is the public offline key in jess text format, sent with
 	// Signed so that a client can pin it.
 	OfflineKey string `json:"offlineKey,omitempty"`
+	// OfflineChain are the key statements of the server (see KeyStatement),
+	// oldest first, so that a client can follow a rotation of the offline
+	// key or the end of offline signing.
+	OfflineChain [][]byte `json:"offlineChain,omitempty"`
+	// NextPolicyKey is the next policy key in jess text format while the
+	// server rotates its policy key; clients accept policies signed with
+	// it from then on.
+	NextPolicyKey string `json:"nextPolicyKey,omitempty"`
 }
 
 // Rules are the endpoint rules of a policy, in the format of the
@@ -219,6 +227,8 @@ type EnrollResponse struct {
 	// OfflineKey is the public offline key in jess text format, if the
 	// server uses offline signing; a client may pin it at enrollment.
 	OfflineKey string `json:"offlineKey,omitempty"`
+	// NextPolicyKey is the next policy key while the server rotates it.
+	NextPolicyKey string `json:"nextPolicyKey,omitempty"`
 }
 
 // TypeReport is the value of Report.Type.
@@ -249,6 +259,11 @@ type Report struct {
 	// Apps lists the apps that had allowed connections in the same time,
 	// sent together with the block summary; at most MaxApps entries.
 	Apps []App `json:"apps,omitempty"`
+	// PolicyKeyFP and NextPolicyKeyFP are the fingerprints of the pinned
+	// policy key and of the next one the client knows, so that the server
+	// can tell when all computers are ready for a key rotation.
+	PolicyKeyFP     string `json:"policyKeyFp,omitempty"`
+	NextPolicyKeyFP string `json:"nextPolicyKeyFp,omitempty"`
 }
 
 // MaxApps is the maximum number of apps in a report.

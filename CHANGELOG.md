@@ -8,6 +8,12 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Key rotation on the management server (management phase D2): `offline-key rotate` and
+  `offline-key off` on the admin computer write a statement signed with the current offline
+  key, `offline-key apply` on the server applies it; the computers follow it to the new key or
+  drop their pin, without enrolling again. `policy-key rotate`, `status`, `commit` and `abort`
+  replace the policy signing key of the server: the computers learn the next key from the
+  policies before it is used. Both are audited; the server needs no restart.
 - Offline signing of the group policies on the management server (management phase D1): with
   an offline key (`offline-key create` on an admin computer, `offline-key set` on the server)
   the computers apply only group policies signed with it, so a taken-over server cannot change

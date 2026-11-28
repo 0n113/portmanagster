@@ -19,6 +19,9 @@ type offlineState struct {
 	Signed *policy.GroupPolicy
 	// DraftDiffers tells whether the settings differ from Signed.
 	DraftDiffers bool
+	// OldKey tells that Signed is signed with a previous offline key; the
+	// computers do not get it any more.
+	OldKey bool
 }
 
 // offlineKeyFP returns the fingerprint of the offline key of the server,
@@ -33,6 +36,15 @@ func (ui *UI) offlineKeyFP() (string, error) {
 	}
 	_, fp, err := server.ParseOfflineKey(text)
 	return fp, err
+}
+
+// offlineKeyText returns the public offline key, "" if offline signing is
+// off.
+func (ui *UI) offlineKeyText() (string, error) {
+	if ui.cfg.DataDir == "" {
+		return "", nil
+	}
+	return server.ReadOfflineKey(ui.cfg.DataDir)
 }
 
 // groupOffline returns the offline signing state of the group, nil if
@@ -50,6 +62,13 @@ func (ui *UI) groupOffline(g *server.Group) (*offlineState, error) {
 	st.DraftDiffers, err = server.DraftDiffers(g)
 	if err != nil {
 		return nil, err
+	}
+	if st.Signed != nil {
+		text, err := ui.offlineKeyText()
+		if err != nil {
+			return nil, err
+		}
+		st.OldKey = !server.SignedWith(g, text)
 	}
 	return st, nil
 }
