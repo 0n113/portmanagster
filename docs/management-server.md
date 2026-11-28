@@ -10,8 +10,9 @@ with accounts, login, audit log, all pages and the write actions of the command 
 [Block summaries](#block-summaries)), and alerts with a webhook (see
 [Alerts and webhook](#alerts-and-webhook)). Phase D in progress (see
 [Phase D plan](#phase-d-plan)): D1, offline signing of the group policies, is done (see
-[Offline signing](#offline-signing)), and D2, rotating the offline key and the policy key and
-turning offline signing off (see [Key rotation](#key-rotation)).
+[Offline signing](#offline-signing)), D2, rotating the offline key and the policy key and
+turning offline signing off (see [Key rotation](#key-rotation)), and D3, renewing the
+certificates and catching clocks that are off (see [Certificates](#certificates)).
 This document fixes the architecture and the order of work; details of each phase are settled
 in its PR.
 
@@ -200,6 +201,11 @@ portmanagster-server policy-key status      # which computers know the next key
 portmanagster-server policy-key commit [--force]
 portmanagster-server policy-key abort
 
+# Certificates (see "Certificates").
+portmanagster-server cert status            # CA, server certificate, client certificates not renewed
+portmanagster-server cert renew-server [--host pm.example.lan --host 192.0.2.10]
+portmanagster-server serve --client-cert-validity 8760h
+
 # Accounts of the admin web UI and the audit log (see "Admin web UI").
 portmanagster-server admin add alice [--role admin|viewer] [--url https://pm.example.lan:8444]
 portmanagster-server admin list
@@ -365,6 +371,8 @@ every 5 minutes:
 | `refused` | warning | the client refused policy settings | resolved when none are refused |
 | `error` | warning | the client could not pull or apply the policy | resolved after a good pull |
 | `overridden` | info | a local admin changed a policy default | resolved when the defaults are back |
+| `clock` | warning | the time in the report differs from the server by more than 10 minutes | resolved when it is back in line |
+| `certificate` | warning | the client certificate ends within 30 days and was not renewed | resolved after a renewal |
 | `malware` | critical | a block summary entry has the list category `MAL`; one alert per app and target, counting the blocked connections | acknowledged by an admin |
 | `new-app` | info | an app not seen before on the computer had allowed connections (needs the block summary; no alerts in the first 24 hours after the first app list, which only holds the apps that happened to be used) | acknowledged by an admin |
 
@@ -479,6 +487,37 @@ refuses the policies from then on and must enroll again. The running server pick
 commit and abort without a restart; enroll commands printed before the commit carry the old
 fingerprint and no longer work. `manage status` on the client shows `policyKeyFp` and
 `nextPolicyKeyFp`.
+
+### Certificates
+
+The CA of the server is valid for 10 years, the server certificate for 2 years, the client
+certificates for 1 year (`serve --client-cert-validity`). `cert status` shows them; `serve`
+logs a warning when the server certificate or the CA expires within 60 days.
+
+**Client certificates** are renewed by the clients: after a pull, when a third of the
+validity is left, the client sends a request for a new key (`POST /v1/renew`) with its
+current certificate. The server keeps the previous certificate valid until the computer uses
+the new one, so a renewal whose answer is lost does no harm; an interrupted write of the new
+key and certificate is completed before the next request. `manage status` shows
+`certExpires`. A certificate within 30 days of its end that was not renewed (e.g. an old
+Portmaster or a computer that was offline for months) raises the `certificate` alert; an
+expired one ends the management of the computer, which must enroll again.
+
+**The server certificate** is renewed with `cert renew-server`: enrolled computers check the
+server against the CA and the host name, not against the fingerprint, so they accept the new
+certificate without anything else. Keep the host names and addresses the computers use (the
+command keeps the ones of the current certificate unless `--host` is given, and warns about
+dropped ones). The running server uses the new certificate without a restart; enroll
+commands printed before carry the old fingerprint and no longer work. The previous
+certificate stays in `server.old.crt`. Renewing the CA is not supported: before it expires,
+the computers must enroll with a new server.
+
+**Clocks.** Every report carries the time of the computer; a difference of more than 10
+minutes to the server raises the `clock` alert. A client with an expired or not yet valid
+certificate, or a TLS error from a clock far off, says so with the local time. Offline-signed
+versions are signing times: `group export` adds the published version, and `sign` picks a
+higher one and warns when the published version is later than its own clock, so an admin
+computer with a clock behind cannot produce a version the computers refuse as older.
 
 ## Phases
 
@@ -686,7 +725,7 @@ Phase D hardens the management against a compromised server and makes it easier 
 |---|---|---|
 | D1 | Offline signing of the group policies: offline key on an admin computer, `offline-key`, `group export`, `sign`, `group publish`, upload in the UI; the clients pin the key and apply only signed group policies. | Unit tests; VM test: an enrolled computer applies a signed policy, a draft change on the server does not reach it, a server without the offline key cannot push an unsigned policy |
 | D2 | Key rotation: a new offline key announced in a statement signed by the old one; a new policy key announced in the policies before it is used; turning offline signing off with a statement of the offline key. | Unit tests and VM test of a rotation without re-enrolling |
-| D3 | Certificate renewal: client certificates renewed before expiry, server certificate renewal with overlap (rolled out through the signed policy like the policy key), clear errors for a clock far off. | Unit tests for each edge case |
+| D3 | Certificate renewal: client certificates renewed before expiry with overlap on the server, server certificate renewal without a restart (clients check the CA and host name), clock alert and clear errors for a clock far off, signed versions robust against a clock behind. | Unit tests for each edge case; VM test: a client renews a short-lived certificate and keeps pulling across a server certificate renewal |
 | D4 | Operations: backup and restore of the data directory (documented and tested), packages (systemd unit, deb/rpm), upgrade notes. | Restore on a fresh host, computers keep working |
 
 ## Security considerations

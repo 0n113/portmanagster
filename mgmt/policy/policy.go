@@ -231,6 +231,19 @@ type EnrollResponse struct {
 	NextPolicyKey string `json:"nextPolicyKey,omitempty"`
 }
 
+// RenewRequest is sent by a client to POST /v1/renew with its current
+// certificate, to get a new one before it expires.
+type RenewRequest struct {
+	// CSR is a PEM encoded certificate request for a new client key.
+	CSR string `json:"csr"`
+}
+
+// RenewResponse is the answer to a renewal.
+type RenewResponse struct {
+	// Certificate is the PEM encoded new client certificate.
+	Certificate string `json:"certificate"`
+}
+
 // TypeReport is the value of Report.Type.
 const TypeReport = "report"
 

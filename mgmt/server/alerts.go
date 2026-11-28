@@ -23,6 +23,8 @@ const (
 	AlertRefused      = "refused"
 	AlertError        = "error"
 	AlertOverridden   = "overridden"
+	AlertClock        = "clock"
+	AlertCert         = "certificate"
 	AlertMalware      = "malware"
 	AlertNewApp       = "new-app"
 )
@@ -64,6 +66,13 @@ const (
 	// which new apps raise no alert: the first lists only hold the apps
 	// that happened to be used.
 	AppLearning = 24 * time.Hour
+	// ClockSkewAlert is the difference between the clock of a computer and
+	// the one of the server that raises a clock alert.
+	ClockSkewAlert = 10 * time.Minute
+	// CertAlert is how long before its expiry a client certificate that
+	// was not renewed raises an alert; clients renew when a third of the
+	// validity is left.
+	CertAlert = 30 * 24 * time.Hour
 	// maxAlertText limits the message of an alert.
 	maxAlertText = 1000
 )
@@ -78,12 +87,12 @@ var (
 )
 
 // conditionKinds are the alerts resolved when their condition ends.
-var conditionKinds = []string{AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden}
+var conditionKinds = []string{AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden, AlertClock, AlertCert}
 
 // AlertKinds are all kinds of alerts, for filters.
 var AlertKinds = []string{
 	AlertSilent, AlertInterception, AlertProblems, AlertRefused, AlertError, AlertOverridden,
-	AlertMalware, AlertNewApp,
+	AlertClock, AlertCert, AlertMalware, AlertNewApp,
 }
 
 // AlertStates are the state filters of AlertFilter.
@@ -309,6 +318,18 @@ func (s *Store) EvaluateReport(c *Computer, r *policy.Report, now time.Time) (ev
 	}
 	events, err = s.condition(events, len(r.Overridden) > 0, c.ID, AlertOverridden, LevelInfo,
 		"Policy defaults changed locally: "+strings.Join(r.Overridden, ", "), now)
+	if err != nil {
+		return nil, err
+	}
+	skew := r.Time.Sub(now)
+	events, err = s.condition(events, !r.Time.IsZero() && skew.Abs() > ClockSkewAlert, c.ID, AlertClock, LevelWarning,
+		fmt.Sprintf("The clock of the computer is off by %s; certificates and signed policies may fail.", skew.Round(time.Second)), now)
+	if err != nil {
+		return nil, err
+	}
+	expires := c.CertExpires
+	events, err = s.condition(events, !expires.IsZero() && expires.Sub(now) < CertAlert, c.ID, AlertCert, LevelWarning,
+		"The client certificate expires on "+expires.Format(time.DateOnly)+" and was not renewed; after that the computer must enroll again.", now)
 	if err != nil {
 		return nil, err
 	}

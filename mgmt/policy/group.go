@@ -41,6 +41,10 @@ type GroupPolicy struct {
 	// clients refuse an older version of the same group.
 	Version uint64    `json:"version"`
 	Signed  time.Time `json:"signed,omitzero"`
+	// Previous is the version of the published policy when it was
+	// exported; signing picks a higher version even if the clock of the
+	// signing computer is behind.
+	Previous uint64 `json:"previous,omitempty"`
 
 	Settings     map[string]any    `json:"settings"`
 	Locked       []string          `json:"locked,omitempty"`
@@ -67,11 +71,12 @@ func ParseGroupPolicy(data []byte) (*GroupPolicy, error) {
 }
 
 // SignGroup sets the version and the signing time and signs the group
-// policy with the offline key.
+// policy with the offline key. The version is the signing time in Unix
+// seconds, but at least one more than Previous.
 func SignGroup(gp *GroupPolicy, key *jess.Signet, now time.Time) ([]byte, error) {
 	gp.Type = TypeGroupPolicy
 	gp.Signed = now.UTC().Truncate(time.Second)
-	gp.Version = uint64(gp.Signed.Unix()) //nolint:gosec // Signing times are after 1970.
+	gp.Version = max(uint64(gp.Signed.Unix()), gp.Previous+1) //nolint:gosec // Signing times are after 1970.
 	data, err := json.Marshal(gp)
 	if err != nil {
 		return nil, fmt.Errorf("serialize: %w", err)

@@ -72,6 +72,8 @@ var serveCmd = &cobra.Command{
 			return err
 		}
 		defer func() { _ = s.Store.Close() }()
+		s.ClientValidity = clientValidity
+		warnCertExpiry(dataDir, logger)
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go pruneBlocks(ctx, s.Store, blockRetention, logger)
@@ -90,7 +92,7 @@ var serveCmd = &cobra.Command{
 		ui, err := adminui.New(adminui.Config{
 			Store: s.Store, URL: adminURL, Logger: logger.With("part", "admin-ui"),
 			ClientURL: clientURL, ServerFP: certFP, PolicyKeyFP: keyFP, DataDir: dataDir,
-			CurrentPolicyKeyFP: s.PolicyKeyFP,
+			CurrentPolicyKeyFP: s.PolicyKeyFP, CurrentServerFP: s.ServerFP,
 		})
 		if err != nil {
 			return err
@@ -390,6 +392,8 @@ func init() {
 	initCmd.Flags().StringSliceVar(&initHosts, "host", nil, "DNS name or IP address of the server (repeatable, required)")
 	_ = initCmd.MarkFlagRequired("host")
 	serveCmd.Flags().StringVar(&listenAddr, "listen", ":8443", "listen address")
+	serveCmd.Flags().DurationVar(&clientValidity, "client-cert-validity", server.DefaultClientValidity,
+		"validity of new client certificates; clients renew them when a third is left")
 	groupSetCmd.Flags().StringSliceVar(&lockKeys, "lock", nil, "settings key a local admin must not change (repeatable)")
 	groupSetCmd.Flags().BoolVar(&lockAll, "lock-all", false, "lock all settings of the file")
 	groupProfilesCmd.Flags().BoolVar(&clearProfs, "clear", false, "remove all profiles of the group")

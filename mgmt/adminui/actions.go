@@ -312,7 +312,7 @@ func (ui *UI) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	ui.audit(r, "token.create", group, "valid "+valid.String())
 	command := fmt.Sprintf("portmaster-core manage enroll --server %s --token %s \\\n  --server-fp %s \\\n  --policy-key-fp %s",
-		serverURL, token, ui.cfg.ServerFP, ui.policyKeyFP())
+		serverURL, token, ui.serverFP(), ui.policyKeyFP())
 	offlineFP, err := ui.offlineKeyFP()
 	if err != nil {
 		ui.log.Error("read offline key", "err", err)
@@ -377,4 +377,12 @@ func (ui *UI) policyKeyFP() string {
 		return ui.cfg.CurrentPolicyKeyFP()
 	}
 	return ui.cfg.PolicyKeyFP
+}
+
+// serverFP returns the fingerprint of the server certificate in use.
+func (ui *UI) serverFP() string {
+	if ui.cfg.CurrentServerFP != nil {
+		return ui.cfg.CurrentServerFP()
+	}
+	return ui.cfg.ServerFP
 }

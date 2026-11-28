@@ -154,6 +154,8 @@ var migrations = []struct{ table, column, def string }{
 	{"groups", "signed", `TEXT NOT NULL DEFAULT ''`},
 	{"groups", "signed_version", `INTEGER NOT NULL DEFAULT 0`},
 	{"groups", "signed_at", `INTEGER NOT NULL DEFAULT 0`},
+	{tableComputers, "prev_cert_fp", `TEXT NOT NULL DEFAULT ''`},
+	{tableComputers, "cert_expires", `INTEGER NOT NULL DEFAULT 0`},
 }
 
 // Store holds the server state in SQLite. The admin commands and the
@@ -190,15 +192,23 @@ type Group struct {
 
 // Computer is an enrolled computer.
 type Computer struct {
-	ID          string    `json:"id"`
-	Group       string    `json:"group"`
-	Hostname    string    `json:"hostname"`
-	OS          string    `json:"os"`
-	CoreVersion string    `json:"coreVersion"`
-	CertFP      string    `json:"certFingerprint"`
-	Enrolled    time.Time `json:"enrolled"`
-	LastSeen    time.Time `json:"lastSeen,omitzero"`
-	Revoked     bool      `json:"revoked"`
+	ID          string `json:"id"`
+	Group       string `json:"group"`
+	Hostname    string `json:"hostname"`
+	OS          string `json:"os"`
+	CoreVersion string `json:"coreVersion"`
+	CertFP      string `json:"certFingerprint"`
+	// PrevCertFP is the certificate before the last renewal, accepted until
+	// the computer uses the new one.
+	PrevCertFP string `json:"-"`
+	// CertExpires is the end of the validity of the client certificate,
+	// zero for computers enrolled before it was stored.
+	CertExpires time.Time `json:"certExpires,omitzero"`
+	// UsedCertFP is the certificate of the current request (not stored).
+	UsedCertFP string    `json:"-"`
+	Enrolled   time.Time `json:"enrolled"`
+	LastSeen   time.Time `json:"lastSeen,omitzero"`
+	Revoked    bool      `json:"revoked"`
 	// AppliedVersion is the policy version in force according to the last report.
 	AppliedVersion uint64    `json:"appliedVersion,omitempty"`
 	LastReport     time.Time `json:"lastReport,omitzero"`
@@ -456,15 +466,15 @@ func (s *Store) Enroll(token string, c *Computer, now time.Time, issue func(id s
 	if err != nil {
 		return err
 	}
-	err = s.exec(`INSERT INTO computers (id, grp, hostname, os, core_version, cert_fp, enrolled) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		c.ID, c.Group, c.Hostname, c.OS, c.CoreVersion, c.CertFP, now.Unix())
+	err = s.exec(`INSERT INTO computers (id, grp, hostname, os, core_version, cert_fp, enrolled, cert_expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		c.ID, c.Group, c.Hostname, c.OS, c.CoreVersion, c.CertFP, now.Unix(), c.CertExpires.Unix())
 	if err != nil {
 		return err
 	}
 	return s.bumpSeq()
 }
 
-const computerColumns = `id, grp, hostname, os, core_version, cert_fp, enrolled, last_seen, revoked, applied_version, last_report, report, moved`
+const computerColumns = `id, grp, hostname, os, core_version, cert_fp, enrolled, last_seen, revoked, applied_version, last_report, report, moved, prev_cert_fp, cert_expires`
 
 func scanComputer(stmt *sqlite.Stmt) *Computer {
 	c := &Computer{
@@ -487,6 +497,10 @@ func scanComputer(stmt *sqlite.Stmt) *Computer {
 	}
 	if moved := stmt.ColumnInt64(12); moved > 0 {
 		c.Moved = time.Unix(moved, 0).UTC()
+	}
+	c.PrevCertFP = stmt.ColumnText(13)
+	if expires := stmt.ColumnInt64(14); expires > 0 {
+		c.CertExpires = time.Unix(expires, 0).UTC()
 	}
 	if text := stmt.ColumnText(11); text != "" {
 		r := &policy.Report{}
@@ -570,21 +584,7 @@ func (s *Store) SaveReport(id string, r *policy.Report, now time.Time) (err erro
 func (s *Store) Computer(id string) (*Computer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var c *Computer
-	err := sqlitex.Execute(s.conn, `SELECT `+computerColumns+` FROM computers WHERE id = ?`, &sqlitex.ExecOptions{
-		Args: []any{id},
-		ResultFunc: func(stmt *sqlite.Stmt) error {
-			c = scanComputer(stmt)
-			return nil
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if c == nil {
-		return nil, fmt.Errorf("computer %s: %w", id, ErrNotFound)
-	}
-	return c, nil
+	return s.computer(id)
 }
 
 // Computers returns all computers.
@@ -620,6 +620,25 @@ func (s *Store) Revoke(id string) error {
 		return fmt.Errorf("computer %s: %w", id, ErrNotFound)
 	}
 	return nil
+}
+
+// computer returns a computer; the caller holds the lock.
+func (s *Store) computer(id string) (*Computer, error) {
+	var c *Computer
+	err := sqlitex.Execute(s.conn, `SELECT `+computerColumns+` FROM computers WHERE id = ?`, &sqlitex.ExecOptions{
+		Args: []any{id},
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			c = scanComputer(stmt)
+			return nil
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, fmt.Errorf("computer %s: %w", id, ErrNotFound)
+	}
+	return c, nil
 }
 
 func (s *Store) exec(query string, args ...any) error {
