@@ -462,8 +462,14 @@ func (m *Managed) verifyAndApply(st *State, data []byte, store, withProfiles boo
 		}
 	}
 	st.AppliedVersion = p.Version
-	if pins.OfflineKey != "" && st.OfflineKey == "" {
+	switch {
+	case pins.OfflineKey == st.OfflineKey:
+	case st.OfflineKey == "":
 		log.Infof("managed: pinned the offline key %s", keyFP(pins.OfflineKey))
+	case pins.OfflineKey == "":
+		log.Infof("managed: offline signing turned off with a statement of the offline key %s", keyFP(st.OfflineKey))
+	default:
+		log.Infof("managed: the offline key was rotated, now pinned: %s", keyFP(pins.OfflineKey))
 	}
 	st.Pins = pins
 	if promoted {
