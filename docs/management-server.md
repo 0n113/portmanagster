@@ -372,7 +372,7 @@ every 5 minutes:
 | `error` | warning | the client could not pull or apply the policy | resolved after a good pull |
 | `overridden` | info | a local admin changed a policy default | resolved when the defaults are back |
 | `clock` | warning | the time in the report differs from the server by more than 10 minutes | resolved when it is back in line |
-| `certificate` | warning | the client certificate ends within 30 days and was not renewed | resolved after a renewal |
+| `certificate` | warning | the client certificate ends within 30 days (a sixth of a shorter validity) and was not renewed | resolved after a renewal |
 | `malware` | critical | a block summary entry has the list category `MAL`; one alert per app and target, counting the blocked connections | acknowledged by an admin |
 | `new-app` | info | an app not seen before on the computer had allowed connections (needs the block summary; no alerts in the first 24 hours after the first app list, which only holds the apps that happened to be used) | acknowledged by an admin |
 
@@ -499,7 +499,7 @@ validity is left, the client sends a request for a new key (`POST /v1/renew`) wi
 current certificate. The server keeps the previous certificate valid until the computer uses
 the new one, so a renewal whose answer is lost does no harm; an interrupted write of the new
 key and certificate is completed before the next request. `manage status` shows
-`certExpires`. A certificate within 30 days of its end that was not renewed (e.g. an old
+`certExpires`. A certificate within 30 days (a sixth of a shorter validity) of its end that was not renewed (e.g. an old
 Portmaster or a computer that was offline for months) raises the `certificate` alert; an
 expired one ends the management of the computer, which must enroll again.
 

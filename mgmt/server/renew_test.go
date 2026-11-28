@@ -73,3 +73,13 @@ func TestRenewCertStore(t *testing.T) {
 		t.Fatalf("expiry %s", got.CertExpires)
 	}
 }
+
+func TestCertAlertFor(t *testing.T) {
+	t.Parallel()
+	if got := CertAlertFor(0); got != CertAlert {
+		t.Errorf("default: %s", got)
+	}
+	if got := CertAlertFor(9 * time.Minute); got != 90*time.Second {
+		t.Errorf("short validity: %s", got)
+	}
+}

@@ -435,6 +435,16 @@ func (s *Server) authenticate(r *http.Request) (*Computer, error) {
 	return c, nil
 }
 
+// CertAlertFor returns the alert threshold for client certificates of the
+// given validity: CertAlert, or a sixth of a short validity, so that the
+// alert only comes when the renewal (at a third) failed.
+func CertAlertFor(validity time.Duration) time.Duration {
+	if validity <= 0 {
+		validity = DefaultClientValidity
+	}
+	return min(CertAlert, validity/6) //nolint:mnd // See above.
+}
+
 func (s *Server) clientValidity() time.Duration {
 	if s.ClientValidity > 0 {
 		return s.ClientValidity

@@ -161,6 +161,10 @@ var migrations = []struct{ table, column, def string }{
 // Store holds the server state in SQLite. The admin commands and the
 // running server open the same file; SQLite (WAL) handles the concurrency.
 type Store struct {
+	// CertAlert is how long before its end a client certificate that was
+	// not renewed raises an alert; 0 is the package default CertAlert.
+	CertAlert time.Duration
+
 	mu   sync.Mutex
 	conn *sqlite.Conn
 }

@@ -327,8 +327,12 @@ func (s *Store) EvaluateReport(c *Computer, r *policy.Report, now time.Time) (ev
 	if err != nil {
 		return nil, err
 	}
+	certAlert := s.CertAlert
+	if certAlert <= 0 {
+		certAlert = CertAlert
+	}
 	expires := c.CertExpires
-	events, err = s.condition(events, !expires.IsZero() && expires.Sub(now) < CertAlert, c.ID, AlertCert, LevelWarning,
+	events, err = s.condition(events, !expires.IsZero() && expires.Sub(now) < certAlert, c.ID, AlertCert, LevelWarning,
 		"The client certificate expires on "+expires.Format(time.DateOnly)+" and was not renewed; after that the computer must enroll again.", now)
 	if err != nil {
 		return nil, err

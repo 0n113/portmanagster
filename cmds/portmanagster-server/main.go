@@ -73,6 +73,7 @@ var serveCmd = &cobra.Command{
 		}
 		defer func() { _ = s.Store.Close() }()
 		s.ClientValidity = clientValidity
+		s.Store.CertAlert = server.CertAlertFor(clientValidity)
 		warnCertExpiry(dataDir, logger)
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
