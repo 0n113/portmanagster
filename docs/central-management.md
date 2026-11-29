@@ -137,7 +137,9 @@ Salt state, and scripts for RMM and monitoring tools (Linux shell and PowerShell
 The role in [integrations/ansible/roles/portmaster](../integrations/ansible/roles/portmaster/README.md)
 installs Portmaster, applies settings and profiles idempotently, backs up settings and checks the
 health (`portmaster-core status --check`); see its
-[example playbook](../integrations/ansible/example-playbook.yml). Without the role, a minimal
+[example playbook](../integrations/ansible/example-playbook.yml). It is also packaged as the
+collection `portmanagster.portmaster` ([integrations/ansible](../integrations/ansible/README.md);
+role `portmanagster.portmaster.portmaster`). Without the role, a minimal
 task list looks like this:
 
 ```yaml

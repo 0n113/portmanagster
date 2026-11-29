@@ -8,6 +8,10 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Ansible collection `portmanagster.portmaster` (`integrations/ansible/`, role
+  `portmanagster.portmaster.portmaster`), linted and built in CI; a tag `ansible-vX.Y.Z`
+  publishes it to Galaxy when the secret `GALAXY_API_KEY` is set. The role passes ansible-lint's
+  production profile.
 - Grafana dashboard for the connection events in Loki (`integrations/siem/grafana/`): totals,
   blocked connections by computer, app, domain and filter list, allowed connections by country
   and app, the latest connections blocked by a filter list, a computer filter; with a container

@@ -56,7 +56,7 @@
     set -u
     systemctl start portmaster.service || exit 1
     for i in $(seq 1 {{ (portmaster_ready_retries | int) * (portmaster_ready_delay | int) }}); do
-      {{ portmaster_core_path | quote }} status 2>/dev/null | grep -q '"ready":true' && break
+      case "$({{ portmaster_core_path | quote }} status 2>/dev/null)" in *'"ready":true'*) break ;; esac
       sleep 1
     done
     {% if portmaster_ssh_access | bool and _portmaster_ssh_profile_present | default(false) | bool %}
@@ -65,6 +65,7 @@
   async: "{{ (portmaster_ready_retries | int) * (portmaster_ready_delay | int) + 120 }}"
   poll: 0
   register: _portmaster_start_job
+  changed_when: true
   when: _portmaster_active.stdout | trim != 'active'
 
 - name: Wait for the first start

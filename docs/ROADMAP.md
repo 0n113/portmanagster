@@ -19,7 +19,8 @@ command as root can manage the Portmaster with it.
   (`integrations/salt/`, `integrations/rmm/`).
 - Done: `portmaster-core connections`, a read-only export of the connection history as JSON
   lines, with a cursor for periodic export.
-- Open: Ansible collection on Galaxy.
+- Done: Ansible collection `portmanagster.portmaster` (`integrations/ansible/`), built in CI;
+  published to Galaxy on a tag `ansible-vX.Y.Z` once the secret `GALAXY_API_KEY` is set.
 
 ## Step 2: network-wide monitoring of malware connections
 

@@ -1,8 +1,8 @@
 # Ansible role: portmaster
 
-Installs, configures and checks [Portmaster](../../../../docs/central-management.md) on Linux
+Installs, configures and checks [Portmaster](https://github.com/0n113/portmanagster/blob/development/docs/central-management.md) on Linux
 hosts through `portmaster-core` (settings and profile import/export, `status`). Needs only
-ansible-core (2.12+), no extra collections, and `become: true`. Without gathered facts the
+ansible-core (2.15+), no extra collections, and `become: true`. Without gathered facts the
 role collects the minimal facts it needs for the install itself.
 
 Order: sshd profile file, install and first start, wait until ready, sshd profile import,
@@ -45,7 +45,7 @@ See [example-playbook.yml](../../example-playbook.yml).
 | `portmaster_profiles` | `[]` | Profile export files on the controller. |
 | `portmaster_profiles_allow_unknown` | `false` | `--allow-unknown` for profiles. |
 | `portmaster_profiles_force` | `false` | Import all profiles on every run, not only changed files. |
-| `portmaster_app_rules` | `[]` | Profiles from `{name, path, endpoints, service_endpoints}` that limit an app to given destinations, e.g. a backup agent to the backup server; see [backup-agents](../../../backup-agents/README.md). Imported like `portmaster_profiles`. |
+| `portmaster_app_rules` | `[]` | Profiles from `{name, path, endpoints, service_endpoints}` that limit an app to given destinations, e.g. a backup agent to the backup server; see [backup-agents](https://github.com/0n113/portmanagster/blob/development/integrations/backup-agents/README.md). Imported like `portmaster_profiles`. |
 | `portmaster_ssh_access` | `true` | Import a profile for sshd that allows incoming SSH (see above). |
 | `portmaster_ssh_rules` | `["+ LAN", "+ Localhost", "- *"]` | Incoming rules for sshd; first match wins. |
 | `portmaster_managed_dir` | `/etc/portmaster/ansible` | Host directory for the profile files the role imports. |
