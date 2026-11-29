@@ -79,6 +79,7 @@ var serveCmd = &cobra.Command{
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		go pruneBlocks(ctx, s.Store, blockRetention, logger)
+		go flushBlockSums(ctx, s.Store, logger)
 		err = setupAlerts(ctx, s, logger)
 		if err != nil {
 			return err

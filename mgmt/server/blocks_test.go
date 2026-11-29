@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"zombiezen.com/go/sqlite"
+	"zombiezen.com/go/sqlite/sqlitex"
+
 	"github.com/safing/portmaster/mgmt/policy"
 )
 
@@ -126,6 +129,98 @@ func TestBlockStore(t *testing.T) {
 	}
 }
 
+// TestBlockSums checks the sums per hour and group: the group at the time of
+// the blocks, the computers in the time, the fill from an older database and
+// the removal of a computer.
+func TestBlockSums(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	for _, g := range []string{"a", "b"} {
+		if err = s.CreateGroup(g, now); err != nil { //nolint:noinlineerr // Test setup.
+			t.Fatal(err)
+		}
+	}
+	ids := make([]string, 0, 2)
+	for range 2 {
+		token, _ := s.CreateToken("a", time.Hour, now)
+		c := &Computer{Hostname: "h", OS: osLinux}
+		if err = s.Enroll(token, c, now, func(string) (string, error) { return "fp", nil }); err != nil { //nolint:noinlineerr // Test setup.
+			t.Fatal(err)
+		}
+		ids = append(ids, c.ID)
+	}
+	mal := policy.Block{App: appFirefox, Reason: reasonLists, Lists: listMAL, Target: targetEvil, Count: 5}
+	report := func(id string, at time.Time) {
+		t.Helper()
+		if err := s.SaveReport(id, &policy.Report{Type: policy.TypeReport, Time: at, Blocks: []policy.Block{mal}}, at); err != nil { //nolint:noinlineerr // Test step.
+			t.Fatal(err)
+		}
+	}
+	report(ids[0], now.Add(-3*time.Hour))
+	report(ids[1], now.Add(-3*time.Hour))
+	// ids[0] moves to b: its later blocks count for b, the earlier for a.
+	if err = s.MoveComputer(ids[0], "b", now); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	report(ids[0], now)
+	check := func(name string, f BlockFilter, count int64, computers int) {
+		t.Helper()
+		rows, err := s.Blocks(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 && len(rows) == 0 {
+			return
+		}
+		if len(rows) != 1 || rows[0].Count != count || rows[0].Computers != computers {
+			t.Fatalf("%s: %+v", name, rows)
+		}
+	}
+	since := now.Add(-24 * time.Hour)
+	check("all", BlockFilter{Since: since}, 15, 2)
+	check("group a", BlockFilter{Since: since, Group: "a"}, 10, 1)
+	check("group b", BlockFilter{Since: since, Group: "b"}, 5, 1)
+	check("last hour", BlockFilter{Since: now}, 5, 1)
+	check("computer", BlockFilter{Since: since, Computer: ids[0]}, 10, 1)
+
+	// An older database without the sums: filled at the next open.
+	for _, q := range []string{`DELETE FROM block_sums`, `DELETE FROM block_last`, `DELETE FROM meta WHERE key = 'block_sums'`} {
+		if err = s.exec(q); err != nil { //nolint:noinlineerr // Test setup.
+			t.Fatal(err)
+		}
+	}
+	check("without sums", BlockFilter{Since: since}, 0, 0)
+	_ = s.Close()
+	s, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	// The fill knows only the current group.
+	check("filled", BlockFilter{Since: since}, 15, 2)
+	check("filled group b", BlockFilter{Since: since, Group: "b"}, 10, 1)
+
+	// A removed computer leaves the sums but not the computer count.
+	if err = s.Revoke(ids[1]); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	if _, err = s.RemoveComputer(ids[1]); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	check("removed", BlockFilter{Since: since}, 15, 1)
+
+	// Pruning removes the sums and the last hours of the old hours.
+	if _, err = s.PruneBlocks(now); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	check("pruned", BlockFilter{Since: since}, 5, 1)
+}
+
 func TestCheckBlocks(t *testing.T) {
 	t.Parallel()
 	ok := policy.Block{App: "a", Target: "t", Count: 1}
@@ -214,4 +309,67 @@ func postReport(t *testing.T, s *Server, url string, cert *tls.Certificate, data
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// TestBlockSumsFlush checks that the sums in memory reach the database with
+// FlushBlockSums and Close, and that a later report of an older hour does
+// not move the last hour of a block back.
+func TestBlockSumsFlush(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "test.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0).UTC()
+	if err = s.CreateGroup("a", now); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	token, _ := s.CreateToken("a", time.Hour, now)
+	c := &Computer{Hostname: "h", OS: osLinux}
+	if err = s.Enroll(token, c, now, func(string) (string, error) { return "fp", nil }); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	mal := policy.Block{App: appFirefox, Reason: reasonLists, Lists: listMAL, Target: targetEvil, Count: 2}
+	for _, at := range []time.Time{now, now.Add(time.Minute), now.Add(-5 * time.Hour)} {
+		if err = s.SaveReport(c.ID, &policy.Report{Type: policy.TypeReport, Time: at, Blocks: []policy.Block{mal}}, at); err != nil { //nolint:noinlineerr // Test step.
+			t.Fatal(err)
+		}
+	}
+	count := func(q string) int64 {
+		t.Helper()
+		var n int64
+		err := sqlitex.Execute(s.conn, q, &sqlitex.ExecOptions{ResultFunc: func(stmt *sqlite.Stmt) error { n = stmt.ColumnInt64(0); return nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(`SELECT COUNT(*) FROM block_sums`); n != 0 {
+		t.Fatalf("written before the flush: %d", n)
+	}
+	if err = s.FlushBlockSums(); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	if n := count(`SELECT SUM(count) FROM block_sums`); n != 6 {
+		t.Fatalf("sum after the flush: %d", n)
+	}
+	if n := count(`SELECT last FROM block_last`); n != now.Truncate(time.Hour).Unix() {
+		t.Fatalf("last hour %d", n)
+	}
+	// One more report, written by Close.
+	if err = s.SaveReport(c.ID, &policy.Report{Type: policy.TypeReport, Time: now, Blocks: []policy.Block{mal}}, now); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil { //nolint:noinlineerr // Test step.
+		t.Fatal(err)
+	}
+	s, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if n := count(`SELECT SUM(count) FROM block_sums`); n != 8 {
+		t.Fatalf("sum after Close: %d", n)
+	}
 }

@@ -122,6 +122,12 @@ func (s *Store) RemoveComputer(id string) (c *Computer, err error) {
 		return nil, fmt.Errorf("computer %s: %w", id, ErrNotRevoked)
 	}
 	defer sqlitex.Save(s.conn)(&err)
+	// The block sums keep its blocks: they happened, and they age out with
+	// the retention.
+	err = s.dropComputerSums(id)
+	if err != nil {
+		return nil, err
+	}
 	for _, table := range []string{"alerts", "blocks", "apps", "backups"} {
 		// The table names are constants.
 		err = s.exec(`DELETE FROM `+table+` WHERE computer = ?`, id)

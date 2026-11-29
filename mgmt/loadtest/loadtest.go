@@ -334,8 +334,7 @@ func do(ctx context.Context, hc *http.Client, method, url string, body []byte, o
 	return resp.StatusCode, nil
 }
 
-// makeReport builds the report of computer i with a full block summary:
-// computers share most apps and blocked domains, as in an office.
+// makeReport builds the report of computer i with a full block summary.
 func makeReport(cfg Config, i int) *policy.Report {
 	rnd := mrand.New(mrand.NewPCG(uint64(i), 42)) //nolint:gosec // Test data.
 	r := &policy.Report{
@@ -343,10 +342,18 @@ func makeReport(cfg Config, i int) *policy.Report {
 		Status:      json.RawMessage(`{"ready":true,"interception":true,"problems":[]}`),
 		BlocksSince: time.Now().UTC().Add(-cfg.Interval),
 	}
-	for b := range min(cfg.Blocks, policy.MaxBlocks) {
+	// Entries from a shared pool of 40 apps and 5,000 domains, skewed to
+	// the first ones: most computers block the same trackers.
+	seen := map[[2]int]bool{}
+	for len(r.Blocks) < min(cfg.Blocks, policy.MaxBlocks) {
+		app, domain := rnd.IntN(40), rnd.IntN(1+rnd.IntN(5000))
+		if seen[[2]int{app, domain}] {
+			continue
+		}
+		seen[[2]int{app, domain}] = true
 		r.Blocks = append(r.Blocks, policy.Block{
-			App: fmt.Sprintf("App %d", rnd.IntN(40)), Reason: "filter/lists", Lists: "ADS,TRAC",
-			Target: fmt.Sprintf("t%d.tracker-%d.example.com", b, rnd.IntN(500)), Count: 1 + rnd.IntN(50),
+			App: fmt.Sprintf("App %d", app), Reason: "filter/lists", Lists: "ADS,TRAC",
+			Target: fmt.Sprintf("tracker-%d.example.com", domain), Count: 1 + rnd.IntN(50),
 		})
 	}
 	for a := range min(cfg.Apps, policy.MaxApps) {

@@ -97,6 +97,22 @@ func pruneBlocks(ctx context.Context, s *server.Store, retention time.Duration, 
 	}
 }
 
+// flushBlockSums writes the block sums every server.BlockFlushEvery; Close
+// writes the rest at the end.
+func flushBlockSums(ctx context.Context, s *server.Store, logger *slog.Logger) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(server.BlockFlushEvery):
+		}
+		err := s.FlushBlockSums()
+		if err != nil {
+			logger.Error("write block sums", "err", err)
+		}
+	}
+}
+
 func init() {
 	serveCmd.Flags().DurationVar(&blockRetention, "block-retention", server.DefaultBlockRetention, "how long block summaries are kept")
 	blocksCmd.Flags().StringVar(&blockFilter.Group, "group", "", "only computers of this group")
