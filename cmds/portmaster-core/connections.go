@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/safing/portmaster/mgmt/syslog"
 	corebase "github.com/safing/portmaster/service/core/base"
 	"github.com/safing/portmaster/service/netquery/orm"
 	"github.com/safing/portmaster/service/network"
@@ -21,7 +24,8 @@ import (
 
 // The connections command exports the connection history of the running
 // Portmaster as JSON lines, for SIEM and log shippers (Wazuh, Graylog,
-// Elastic, Loki). With --cursor, repeated runs export each connection once.
+// Elastic, Loki), or sends them to a syslog server. With --cursor, repeated
+// runs export each connection once.
 
 const (
 	connectionsPageSize = 1000
@@ -34,8 +38,11 @@ var (
 	connHistory bool
 	connCursor  string
 	connLimit   int
+	connSyslog  string
+	connSysCA   string
 
 	errConnInvalidResponse = errors.New("invalid netquery response")
+	errConnSyslogCA        = errors.New("no certificate in the syslog CA file")
 )
 
 var connectionsCmd = &cobra.Command{
@@ -47,11 +54,25 @@ connection per line, oldest first.
 With --cursor FILE, the command remembers the newest exported connection in
 FILE and the next run exports only connections that started later, so it can
 run periodically (cron, systemd timer) and append to a log file that a SIEM
-agent reads. Without a cursor, --since selects the time range.`,
+agent reads. Without a cursor, --since selects the time range.
+
+With --syslog URL, the connections are sent to a syslog server instead, one
+RFC 5424 message per connection with the JSON line as message, e.g.
+--syslog tcp://siem.lan:601 or --syslog tls://siem.lan?facility=local3. With
+a cursor, a connection that could not be sent is sent again by the next run
+(not over UDP, where lost messages are not noticed).`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return exportConnections(cmd.Context(), os.Stdout, time.Now())
+		if connSyslog == "" {
+			return exportConnections(cmd.Context(), os.Stdout, time.Now())
+		}
+		w, err := connectionSyslog(connSyslog, connSysCA)
+		if err != nil {
+			return err
+		}
+		defer w.Close()
+		return sendConnections(cmd.Context(), w, time.Now())
 	},
 }
 
@@ -62,6 +83,8 @@ func init() {
 	connectionsCmd.Flags().BoolVar(&connHistory, "history", false, "also search the network history (if enabled), not only recent connections")
 	connectionsCmd.Flags().StringVar(&connCursor, "cursor", "", "file that remembers the last exported connection between runs")
 	connectionsCmd.Flags().IntVar(&connLimit, "limit", 100000, "export at most this many connections per run")
+	connectionsCmd.Flags().StringVar(&connSyslog, "syslog", "", "send to this syslog server (udp://, tcp:// or tls://HOST[:PORT][?facility=NAME]) instead of stdout")
+	connectionsCmd.Flags().StringVar(&connSysCA, "syslog-ca", "", "PEM file with the CA that signed the certificate of a tls:// syslog server (default: system roots)")
 	rootCmd.AddCommand(connectionsCmd)
 }
 
@@ -143,7 +166,78 @@ var connectionFields = []string{
 	"asn", "as_owner", "bytes_sent", "bytes_received", "extra_data",
 }
 
+// exportConnections writes the connections as JSON lines to out.
 func exportConnections(ctx context.Context, out io.Writer, now time.Time) error {
+	w := bufio.NewWriter(out)
+	return forConnections(ctx, now, func(ev *ConnectionEvent) error {
+		line, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		_, _ = w.Write(append(line, '\n'))
+		return nil
+	}, w.Flush)
+}
+
+// syslogSender sends syslog messages; it is a *syslog.Writer.
+type syslogSender interface {
+	Send(ctx context.Context, m syslog.Message) error
+}
+
+// sendConnections sends the connections to a syslog server.
+func sendConnections(ctx context.Context, w syslogSender, now time.Time) error {
+	return forConnections(ctx, now, func(ev *ConnectionEvent) error {
+		body, err := json.Marshal(ev)
+		if err != nil {
+			return err
+		}
+		started, _ := time.Parse(time.RFC3339, ev.Time)
+		return w.Send(ctx, syslog.Message{
+			Severity: connectionSeverity(ev),
+			Time:     started,
+			Hostname: ev.Host,
+			MsgID:    "connection",
+			Body:     body,
+		})
+	}, nil)
+}
+
+// connectionSeverity returns the syslog severity of a connection: warning
+// when blocked by a filter list, notice when otherwise blocked, info else.
+func connectionSeverity(ev *ConnectionEvent) int {
+	switch {
+	case len(ev.FilterLists) > 0:
+		return syslog.SeverityWarning
+	case ev.Verdict == network.VerdictBlock.Verb() || ev.Verdict == network.VerdictDrop.Verb() ||
+		ev.Verdict == network.VerdictFailed.Verb():
+		return syslog.SeverityNotice
+	default:
+		return syslog.SeverityInfo
+	}
+}
+
+// connectionSyslog returns the syslog writer for the --syslog flags.
+func connectionSyslog(rawURL, caFile string) (*syslog.Writer, error) {
+	var cfg *tls.Config
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, err
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("%w: %s", errConnSyslogCA, caFile)
+		}
+		cfg = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	}
+	return syslog.New(rawURL, "portmaster", cfg)
+}
+
+// forConnections calls emit for every connection to export, oldest first.
+// When emit fails, the cursor keeps the connections emitted before, so the
+// next run exports the rest. flush, if set, must succeed before the cursor
+// is saved.
+func forConnections(ctx context.Context, now time.Time, emit func(*ConnectionEvent) error, flush func() error) error {
 	cur, err := loadConnectionCursor(connCursor)
 	if err != nil {
 		return err
@@ -156,45 +250,52 @@ func exportConnections(ctx context.Context, out io.Writer, now time.Time) error 
 	}
 	host, _ := os.Hostname()
 
-	w := bufio.NewWriter(out)
-	exported := 0
-	for page := 0; exported < connLimit; page++ {
-		rows, err := queryConnections(ctx, from, page)
+	emitErr := func() error {
+		exported := 0
+		for page := 0; exported < connLimit; page++ {
+			rows, err := queryConnections(ctx, from, page)
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				if exported >= connLimit {
+					break
+				}
+				if _, seen := next.Seen[row.ID]; seen {
+					continue
+				}
+				started, err := parseNetqueryTime(row.Started)
+				if err != nil {
+					return err
+				}
+				ev := toConnectionEvent(row, started, host)
+				err = emit(&ev)
+				if err != nil {
+					return err
+				}
+				exported++
+				next.add(row.ID, started.Unix())
+			}
+			if len(rows) < connectionsPageSize {
+				return nil
+			}
+		}
+		return nil
+	}()
+	if flush != nil {
+		err = flush()
 		if err != nil {
 			return err
 		}
-		for _, row := range rows {
-			if exported >= connLimit {
-				break
-			}
-			if _, seen := next.Seen[row.ID]; seen {
-				continue
-			}
-			started, err := parseNetqueryTime(row.Started)
-			if err != nil {
-				return err
-			}
-			line, err := json.Marshal(toConnectionEvent(row, started, host))
-			if err != nil {
-				return err
-			}
-			_, _ = w.Write(append(line, '\n'))
-			exported++
-			next.add(row.ID, started.Unix())
-		}
-		if len(rows) < connectionsPageSize {
-			break
-		}
-	}
-	err = w.Flush()
-	if err != nil {
-		return err
 	}
 	if connCursor != "" {
 		next.prune()
-		return saveConnectionCursor(connCursor, next)
+		err = saveConnectionCursor(connCursor, next)
+		if err != nil {
+			return errors.Join(emitErr, err)
+		}
 	}
-	return nil
+	return emitErr
 }
 
 // add records an exported connection.

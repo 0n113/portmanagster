@@ -8,6 +8,11 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- `portmaster-core connections --syslog udp://|tcp://|tls://HOST` sends the connection events
+  to a syslog server instead of stdout (RFC 5424 with the JSON line as message, severity by
+  verdict, octet counting over TCP and TLS, `--syslog-ca`); with `--cursor` a connection that
+  could not be sent is sent again by the next run. Systemd timer
+  `portmaster-connections-syslog` in integrations/siem/.
 - Backup state on the management server: a group lists its backup agents (`group
   backup-apps office restic ssh@backup.lan`, also on the group page); the computers report the
   last allowed connection of each agent, the server shows it (`backups`, page "Backups", computer

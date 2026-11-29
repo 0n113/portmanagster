@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically send Portmaster connections to a syslog server
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target
