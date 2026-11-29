@@ -8,6 +8,9 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Warm standby of the management server, documented in management-server.md: copy the
+  verified backups to a second host, verify them daily, restore and switch the DNS name on
+  failover; what is lost and why both must never run.
 - Scheduled backups of the management server: `portmanagster-server backup run` writes a
   backup, verifies it and only then stores it (`--out-dir`, `--keep N`, `--filter` for e.g.
   age with `--suffix`, `--pipe` for e.g. restic); a failure exits non-zero and keeps the older
@@ -186,6 +189,12 @@ pre-releases carry a `-rcN` suffix.
 - `integrations/backup-agents/`: app profiles that let only the backup agent (restic, Borg,
   UrBackup; Linux and Windows) reach the backup server. Ansible role variable
   `portmaster_app_rules` writes and imports such rule profiles per host.
+
+### Changed
+- `portmanagster-server restore` raises the policy sequence by 1,000,000, so computers that
+  applied newer policies of the lost server accept the restored server's policy with their
+  first pull (no refused pull, no `error` alert). The server raises no silent or backup alerts
+  in the first 15 minutes after its start, when every computer looks silent after an outage.
 
 ### Fixed
 - `portmanagster-server restore` into an existing empty directory failed when the directory

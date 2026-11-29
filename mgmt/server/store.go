@@ -739,6 +739,26 @@ func (s *Store) exec(query string, args ...any) error {
 	return sqlitex.Execute(s.conn, query, &sqlitex.ExecOptions{Args: args})
 }
 
+// RestoreSeqJump is added to the policy sequence after a restore. The
+// computers may have applied policies of the lost server, newer than the
+// backup, and refuse older versions as a rollback; a jump far above them
+// makes the restored server's policies newer at once. Its own changes after
+// the backup are then lost, as with any restore.
+const RestoreSeqJump = 1_000_000
+
+// Restored records a restore: the policy sequence jumps by RestoreSeqJump and
+// the audit log gets server.restore.
+func (s *Store) Restored(actor, detail string, now time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	err := s.exec(`UPDATE meta SET value = value + ? WHERE key = 'policy_seq'`, RestoreSeqJump)
+	if err != nil {
+		return err
+	}
+	return s.exec(`INSERT INTO audit (time, actor, action, object, detail) VALUES (?, ?, ?, ?, ?)`,
+		now.Unix(), actor, "server.restore", "server", fmt.Sprintf("%s; policy sequence +%d", detail, RestoreSeqJump))
+}
+
 // bumpSeq increases the policy sequence; every policy change gets a higher
 // policy version.
 func (s *Store) bumpSeq() error {
