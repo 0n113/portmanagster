@@ -8,6 +8,9 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Wazuh dashboard "Portmaster" (`integrations/siem/wazuh/dashboards/portmaster.ndjson`, 12
+  visualizations of the alerts of the Portmaster rules), with a container test against Wazuh
+  4.14.1 (manager, indexer, dashboard).
 - Ansible collection `portmanagster.portmaster` (`integrations/ansible/`, role
   `portmanagster.portmaster.portmaster`), linted and built in CI; a tag `ansible-vX.Y.Z`
   publishes it to Galaxy when the secret `GALAXY_API_KEY` is set. The role passes ansible-lint's
@@ -147,6 +150,8 @@ pre-releases carry a `-rcN` suffix.
   `portmaster_app_rules` writes and imports such rule profiles per host.
 
 ### Fixed
+- integrations/siem README: an agent needs `logcollector.remote_commands=1` (not
+  `wazuh_command.remote_commands`) for the status check pushed in `agent.conf`.
 - With a locked filter list setting, the built-in system resolver profile could not be saved
   ("managed by policy") and was created anew on every lookup: profiles the Portmaster creates
   itself (built-in profiles and profiles from process tags) are exempt from the check for

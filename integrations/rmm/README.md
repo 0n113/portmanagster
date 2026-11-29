@@ -69,8 +69,8 @@ Command monitoring in the agent `ossec.conf`:
 </localfile>
 ```
 
-Enable remote commands for the agent (`wazuh_command.remote_commands=1` in
-`local_internal_options.conf`) if required. A custom rule on the manager can alert when the
+When this block is pushed from the manager in `agent.conf`, the agent needs
+`logcollector.remote_commands=1` in its `local_internal_options.conf`. A custom rule on the manager can alert when the
 output starts with `CRITICAL`, e.g. a rule matching `<match>^CRITICAL</match>` on the
 `ossec` command decoder output with a suitable level.
 
