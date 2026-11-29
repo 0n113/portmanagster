@@ -20,15 +20,16 @@ const (
 )
 
 var (
-	adminRole   string
-	adminURL    string
-	adminValid  time.Duration
-	auditSince  time.Duration
-	auditLimit  int
-	adminListen string
-	adminCert   string
-	adminKey    string
-	clientURL   string
+	adminRole     string
+	adminURL      string
+	adminValid    time.Duration
+	auditSince    time.Duration
+	auditLimit    int
+	adminListen   string
+	metricsListen string
+	adminCert     string
+	adminKey      string
+	clientURL     string
 )
 
 var adminCmd = &cobra.Command{Use: "admin", Short: "Manage the accounts of the admin web UI"}
@@ -143,6 +144,8 @@ func init() {
 	auditCmd.Flags().DurationVar(&auditSince, "since", 0, "only entries of this last duration (e.g. 24h)")
 	auditCmd.Flags().IntVar(&auditLimit, "limit", 100, "maximum number of entries")
 	serveCmd.Flags().StringVar(&adminListen, "admin-listen", "127.0.0.1:8444", "listen address of the admin UI (empty: off)")
+	serveCmd.Flags().StringVar(&metricsListen, "metrics-listen", "",
+		"listen address of the Prometheus metrics at /metrics, plain HTTP (empty: off; use localhost or an internal address)")
 	serveCmd.Flags().StringVar(&adminURL, "admin-url", "http://localhost:8444", "URL under which admins open the admin UI; passkeys are bound to its host")
 	serveCmd.Flags().StringVar(&adminCert, "admin-cert", "", "TLS certificate of the admin UI (PEM; without it the UI uses plain HTTP)")
 	serveCmd.Flags().StringVar(&adminKey, "admin-key", "", "TLS key of the admin UI (PEM)")

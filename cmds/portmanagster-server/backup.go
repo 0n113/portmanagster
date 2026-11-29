@@ -48,7 +48,10 @@ restic or age) and not on the computers it manages. --out - writes to stdout.`,
 			return err
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "backup of %d files written\n", len(m.Files))
-		return nil
+		// For status --max-backup-age and the metrics.
+		return withStore(func(s *server.Store) error {
+			return s.RecordBackup(time.Now())
+		})
 	},
 }
 

@@ -84,33 +84,44 @@ var serveCmd = &cobra.Command{
 			return err
 		}
 		logger.Info("serving", "listen", listenAddr, "dir", dataDir)
-		if adminListen == "" {
-			return s.Serve(ctx, listenAddr)
+		listeners := []func(context.Context) error{func(ctx context.Context) error { return s.Serve(ctx, listenAddr) }}
+		if metricsListen != "" {
+			listeners = append(listeners, func(ctx context.Context) error {
+				logger.Info("serving metrics", "listen", metricsListen)
+				return s.ServeMetrics(ctx, metricsListen)
+			})
 		}
-		certFP, keyFP, err := s.Fingerprints()
-		if err != nil {
-			return err
-		}
-		ui, err := adminui.New(adminui.Config{
-			Store: s.Store, URL: adminURL, Logger: logger.With("part", "admin-ui"),
-			ClientURL: clientURL, ServerFP: certFP, PolicyKeyFP: keyFP, DataDir: dataDir,
-			CurrentPolicyKeyFP: s.PolicyKeyFP, CurrentServerFP: s.ServerFP,
-		})
-		if err != nil {
-			return err
+		if adminListen != "" {
+			certFP, keyFP, err := s.Fingerprints()
+			if err != nil {
+				return err
+			}
+			ui, err := adminui.New(adminui.Config{
+				Store: s.Store, URL: adminURL, Logger: logger.With("part", "admin-ui"),
+				ClientURL: clientURL, ServerFP: certFP, PolicyKeyFP: keyFP, DataDir: dataDir,
+				CurrentPolicyKeyFP: s.PolicyKeyFP, CurrentServerFP: s.ServerFP,
+			})
+			if err != nil {
+				return err
+			}
+			listeners = append(listeners, func(ctx context.Context) error {
+				logger.Info("serving admin UI", "listen", adminListen, "url", adminURL)
+				return ui.Serve(ctx, adminListen, adminCert, adminKey)
+			})
 		}
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
-		errCh := make(chan error, 2)
-		go func() { errCh <- s.Serve(ctx, listenAddr) }()
-		go func() {
-			logger.Info("serving admin UI", "listen", adminListen, "url", adminURL)
-			errCh <- ui.Serve(ctx, adminListen, adminCert, adminKey)
-		}()
-		// The first listener that stops ends both.
-		err = <-errCh
+		errCh := make(chan error, len(listeners))
+		for _, serve := range listeners {
+			go func() { errCh <- serve(ctx) }()
+		}
+		// The first listener that stops ends all.
+		errs := []error{<-errCh}
 		cancel()
-		return errors.Join(err, <-errCh)
+		for range len(listeners) - 1 {
+			errs = append(errs, <-errCh)
+		}
+		return errors.Join(errs...)
 	},
 }
 

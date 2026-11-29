@@ -8,6 +8,12 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Health check and metrics of the management server: `portmanagster-server status`
+  (`--check` with Nagios exit codes, `--json`, `--max-backup-age`, `--url` to call the client
+  API) checks the database, the CA and server certificate, due client certificates and the
+  last backup; `serve --metrics-listen ADDR` serves Prometheus metrics (computers, policy
+  state, silent computers, open alerts, client API counters, database size, certificate
+  ends, last backup). `backup create` records its time.
 - Removing and replacing computers on the management server: `computer remove ID` deletes a
   revoked computer with its alerts, block summaries, apps and backup state; `computer replace
   OLD NEW` revokes an older entry with the same host name (e.g. after a reinstall). Entries
