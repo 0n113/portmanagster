@@ -23,6 +23,8 @@ var (
 	ErrExists = errors.New("already exists")
 	// ErrBadToken is returned for an unknown, used or expired token.
 	ErrBadToken = errors.New("invalid, used or expired enrollment token")
+	// ErrTokenUses is returned for a number of uses out of range.
+	ErrTokenUses = errors.New("the uses of a token must be")
 )
 
 const schema = `
@@ -170,7 +172,12 @@ var migrations = []struct{ table, column, def string }{
 	{"groups", "denial_alert", `INTEGER NOT NULL DEFAULT 500`},
 	{"groups", "backup_apps", `TEXT NOT NULL DEFAULT '[]'`},
 	{"groups", "backup_after", `INTEGER NOT NULL DEFAULT 172800`},
+	{"tokens", "uses", `INTEGER NOT NULL DEFAULT 1`},
+	{"tokens", "enrolled", `INTEGER NOT NULL DEFAULT 0`},
 }
+
+// MaxTokenUses is the highest number of computers one token may enroll.
+const MaxTokenUses = 1000
 
 // Store holds the server state in SQLite. The admin commands and the
 // running server open the same file; SQLite (WAL) handles the concurrency.
@@ -450,6 +457,16 @@ func randomHex(n int) (string, error) {
 // CreateToken creates a one-time enrollment token for a group. Only its hash
 // is stored.
 func (s *Store) CreateToken(group string, validFor time.Duration, now time.Time) (string, error) {
+	return s.CreateTokenUses(group, validFor, 1, now)
+}
+
+// CreateTokenUses creates an enrollment token for a group that enrolls up
+// to uses computers until it expires, e.g. for a playbook or an RMM script
+// that enrolls a room of computers. Only its hash is stored.
+func (s *Store) CreateTokenUses(group string, validFor time.Duration, uses int, now time.Time) (string, error) {
+	if uses < 1 || uses > MaxTokenUses {
+		return "", fmt.Errorf("%w: 1 to %d", ErrTokenUses, MaxTokenUses)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_, err := s.group(group)
@@ -460,26 +477,33 @@ func (s *Store) CreateToken(group string, validFor time.Duration, now time.Time)
 	if err != nil {
 		return "", err
 	}
-	err = s.exec(`INSERT INTO tokens (hash, grp, expires, created) VALUES (?, ?, ?, ?)`,
-		hashToken(token), group, now.Add(validFor).Unix(), now.Unix())
+	err = s.exec(`INSERT INTO tokens (hash, grp, expires, created, uses) VALUES (?, ?, ?, ?, ?)`,
+		hashToken(token), group, now.Add(validFor).Unix(), now.Unix(), uses)
 	if err != nil {
 		return "", err
 	}
 	return token, nil
 }
 
-// Enroll uses the token once and records the computer. issue creates the
-// client certificate for the new computer ID and returns its fingerprint.
+// Enroll uses the token once and records the computer; a token is used up
+// when it enrolled as many computers as its uses. issue creates the client
+// certificate for the new computer ID and returns its fingerprint. The
+// enrollment is in the audit log with the token ID as actor.
 func (s *Store) Enroll(token string, c *Computer, now time.Time, issue func(id string) (certFP string, err error)) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	defer sqlitex.Save(s.conn)(&err)
-	var group string
-	err = sqlitex.Execute(s.conn, `UPDATE tokens SET used = ? WHERE hash = ? AND used = 0 AND expires > ? RETURNING grp`, &sqlitex.ExecOptions{
+	var group, hash string
+	var enrolled, uses int64
+	// The right side of SET sees the values before the update.
+	err = sqlitex.Execute(s.conn, `UPDATE tokens SET enrolled = enrolled + 1,
+		used = CASE WHEN enrolled + 1 >= uses THEN ? ELSE 0 END
+		WHERE hash = ? AND used = 0 AND expires > ? RETURNING grp, hash, enrolled, uses`, &sqlitex.ExecOptions{
 		Args: []any{now.Unix(), hashToken(token), now.Unix()},
 		ResultFunc: func(stmt *sqlite.Stmt) error {
-			group = stmt.ColumnText(0)
+			group, hash = stmt.ColumnText(0), stmt.ColumnText(1)
+			enrolled, uses = stmt.ColumnInt64(2), stmt.ColumnInt64(3)
 			return nil
 		},
 	})
@@ -502,6 +526,12 @@ func (s *Store) Enroll(token string, c *Computer, now time.Time, issue func(id s
 	}
 	err = s.exec(`INSERT INTO computers (id, grp, hostname, os, core_version, cert_fp, enrolled, cert_expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.ID, c.Group, c.Hostname, c.OS, c.CoreVersion, c.CertFP, now.Unix(), c.CertExpires.Unix())
+	if err != nil {
+		return err
+	}
+	err = s.exec(`INSERT INTO audit (time, actor, action, object, detail) VALUES (?, ?, ?, ?, ?)`,
+		now.Unix(), "token:"+hash[:12], "computer.enroll", c.ID,
+		fmt.Sprintf("%s, group %s, use %d of %d", c.Hostname, c.Group, enrolled, uses))
 	if err != nil {
 		return err
 	}

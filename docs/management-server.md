@@ -88,14 +88,15 @@ Non-goals (for now):
 
 ### Enrollment
 
-1. Admin creates a one-time token for a group:
-   `portmanagster-server token create --group office --expires 24h`.
+1. Admin creates a token for a group, for one computer or with `--uses N` for up to N
+   (e.g. one token for a playbook run or an RMM script over a room of computers):
+   `portmanagster-server token create --group office --valid 24h [--uses 30]`.
    The output contains the server URL, the token and the fingerprints of the server TLS
    certificate and of the policy key.
 2. On the client (as root, e.g. through Ansible or the RMM tool once):
    `portmaster-core manage enroll --server https://pm.example.lan:8443 --token ... --server-fp sha256:... --policy-key-fp sha256:...`
 3. The client creates its key pair locally (the private key never leaves it), sends a CSR with
-   the token; the server checks the token (single use, not expired), issues a client
+   the token; the server checks the token (uses left, not expired), issues a client
    certificate (1 year, renewed automatically at half life) and records the computer.
 4. From then on every request uses mutual TLS. Revoking a computer = server rejects its
    certificate (checked against the database, no CRL distribution needed).
@@ -169,10 +170,12 @@ portmanagster-server group profiles office --clear
 portmanagster-server group rules office office-rules.yaml
 portmanagster-server group rules office --clear
 
-# One-time enrollment token; prints the enroll command for the client.
+# Enrollment token (one use, or --uses N for up to N computers, at most 1000); prints the
+# enroll command for the client. Each enrollment is in the audit log (actor token:ID).
 portmanagster-server token create --group office --valid 24h --url https://pm.example.lan:8443
+portmanagster-server token create --group office --valid 4h --uses 30 --url https://pm.example.lan:8443
 portmanagster-server token list
-portmanagster-server token revoke <id>      # the ID from token list (start of the hash); unused tokens only
+portmanagster-server token revoke <id>      # the ID from token list (start of the hash); ends the uses left
 
 # Client API on :8443 (mutual TLS); computers and revocation.
 portmanagster-server serve --listen :8443
@@ -301,8 +304,8 @@ Write actions (C3, role admin), with the same validation as the command line (sh
 | `group profiles` (`--clear`) | Group: "Add a profile" (file or pasted; same name replaces), "Remove profile" per profile |
 | `group rules` (`--clear`) | Group: "Edit rules", one rule per line, `#` comments; empty clears |
 | `group delete` | Group: "Delete group" (only without computers) |
-| `token create` | Tokens: "New token"; shows the token and the enroll command with both fingerprints once |
-| `token revoke` | Tokens: "Revoke" on an unused token |
+| `token create` | Tokens: "New token" (with uses); shows the token and the enroll command with both fingerprints once |
+| `token revoke` | Tokens: "Revoke" on a token with uses left |
 | `computer move` | Computer: "Move to group" |
 | `computer revoke` | Computer: "Revoke computer" |
 

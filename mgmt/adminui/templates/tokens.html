@@ -4,14 +4,14 @@
 {{with .New}}
 <section class="card new-token">
   <h2>Token for {{.Group}} created</h2>
-  <p>Valid until {{datetime .Expires}}, one use. It is shown only now; the server stores only its hash.</p>
+  <p>Valid until {{datetime .Expires}}, {{if gt .Uses 1}}{{.Uses}} computers{{else}}one use{{end}}. It is shown only now; the server stores only its hash.</p>
   <p>On the client, as root (Linux) or administrator (Windows):</p>
   <pre class="copy">{{.Command}}</pre>
 </section>
 {{end}}
 {{if .Tokens}}
 <div class="table-wrap"><table>
-  <thead><tr><th>ID</th><th>Group</th><th>Created</th><th>Expires</th><th>State</th>{{if $.CanWrite}}<th></th>{{end}}</tr></thead>
+  <thead><tr><th>ID</th><th>Group</th><th>Created</th><th>Expires</th><th>Uses</th><th>State</th>{{if $.CanWrite}}<th></th>{{end}}</tr></thead>
   <tbody>
   {{range .Tokens}}
   <tr>
@@ -19,6 +19,7 @@
     <td><a href="/groups/{{.Group | pathEscape}}">{{.Group}}</a></td>
     <td title="{{datetime .Created}}">{{ago $.Now .Created}}</td>
     <td>{{datetime .Expires}}</td>
+    <td>{{.Enrolled}}/{{.Uses}}</td>
     <td><span class="badge {{.Status}}">{{.Status}}</span></td>
     {{if $.CanWrite}}<td>{{if not .Used}}
       <form method="post" action="/tokens/{{.ID}}/revoke" data-confirm="Revoke the token {{.ID}}?">
@@ -29,7 +30,7 @@
   {{end}}
   </tbody>
 </table></div>
-<p class="hint">The ID is the start of the token hash. A token works once.</p>
+<p class="hint">The ID is the start of the token hash. A token enrolls as many computers as its uses (one by default) until it expires; revoking it ends the remaining uses.</p>
 {{else}}
 <p class="empty">No tokens.</p>
 {{end}}
@@ -49,6 +50,7 @@
       <option value="720h">30 days</option>
     </select>
   </label>
+  <label>Uses <input name="uses" type="number" min="1" max="1000" value="1" required></label>
   <label>Client API URL <input name="url" value="{{.ClientURL}}" placeholder="https://pm.example.lan:8443" required></label>
   <button type="submit">Create token</button>
 </form>

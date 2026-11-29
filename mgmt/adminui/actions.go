@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,6 +289,7 @@ type newToken struct {
 	Token   string
 	Group   string
 	Expires time.Time
+	Uses    int
 	Command string
 }
 
@@ -298,13 +300,21 @@ func (ui *UI) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 		ui.renderTokens(w, r, http.StatusBadRequest, "The validity must be a duration up to 720h, e.g. 24h.", nil)
 		return
 	}
+	uses := 1
+	if v := strings.TrimSpace(r.PostFormValue("uses")); v != "" {
+		uses, err = strconv.Atoi(v)
+		if err != nil || uses < 1 || uses > server.MaxTokenUses {
+			ui.renderTokens(w, r, http.StatusBadRequest, fmt.Sprintf("The uses must be a number from 1 to %d.", server.MaxTokenUses), nil)
+			return
+		}
+	}
 	serverURL := strings.TrimSpace(r.PostFormValue("url"))
 	if u, err := url.Parse(serverURL); err != nil || u.Scheme != schemeHTTPS || u.Host == "" { //nolint:noinlineerr // Validation only.
 		ui.renderTokens(w, r, http.StatusBadRequest, "The server URL must be https://host:port.", nil)
 		return
 	}
 	now := ui.now()
-	token, err := ui.store.CreateToken(group, valid, now)
+	token, err := ui.store.CreateTokenUses(group, valid, uses, now)
 	if errors.Is(err, server.ErrNotFound) {
 		ui.renderTokens(w, r, http.StatusBadRequest, "There is no group with this name.", nil)
 		return
@@ -313,7 +323,11 @@ func (ui *UI) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 		ui.internalError(w, "create token", err)
 		return
 	}
-	ui.audit(r, "token.create", group, "valid "+valid.String())
+	detail := "valid " + valid.String()
+	if uses != 1 {
+		detail += fmt.Sprintf(", %d uses", uses)
+	}
+	ui.audit(r, "token.create", group, detail)
 	command := fmt.Sprintf("portmaster-core manage enroll --server %s --token %s \\\n  --server-fp %s \\\n  --policy-key-fp %s",
 		serverURL, token, ui.serverFP(), ui.policyKeyFP())
 	offlineFP, err := ui.offlineKeyFP()
@@ -323,7 +337,7 @@ func (ui *UI) handleTokenCreate(w http.ResponseWriter, r *http.Request) {
 	if offlineFP != "" {
 		command += " \\\n  --offline-key-fp " + offlineFP
 	}
-	ui.renderTokens(w, r, http.StatusOK, "", &newToken{Token: token, Group: group, Expires: now.Add(valid), Command: command})
+	ui.renderTokens(w, r, http.StatusOK, "", &newToken{Token: token, Group: group, Expires: now.Add(valid), Uses: uses, Command: command})
 }
 
 func (ui *UI) handleTokenRevoke(w http.ResponseWriter, r *http.Request) {

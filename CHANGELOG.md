@@ -8,6 +8,9 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Enrollment tokens for several computers: `token create --uses N` (up to 1000; also in the
+  admin UI), used up after N enrollments or at expiry; `token list` and the UI show the uses.
+  Every enrollment is in the audit log (`computer.enroll`, actor `token:ID`).
 - Policy files for computers without a connection to the management server (air-gapped
   networks): `portmanagster-server computer export-policy ID...|--group NAME --out DIR` writes
   the signed policy of each computer (audited), `portmaster-core manage import FILE` applies it

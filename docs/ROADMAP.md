@@ -91,10 +91,9 @@ needs enrollment through the tools of step 1, and a way to retire computers agai
   Test: Linux VM test with the role against a local `portmanagster-server` (as the step
   "Management" of `tools/vmtest/linux/smoke.sh` does); `portmaster-enroll.ps1` in the Windows
   smoke test; a second run changes nothing.
-- Tokens for more than one computer: `token create --uses N` (the `tokens` table has only
-  `used`), so one playbook run or one RMM script enrolls a room of computers with one token
-  that still expires. Audited per enrollment. Size S. Needs: nothing.
-  Test: unit tests of `Store.Enroll`; use N+1 is refused.
+- Done: tokens for more than one computer: `token create --uses N` (also in the admin UI), so
+  one playbook run or one RMM script enrolls a room of computers with one token that still
+  expires. Every enrollment is audited (`computer.enroll`, actor `token:ID`).
 - Removing and replacing computers: `computer remove ID` (today there is only `revoke`, and a
   revoked computer stays in every list for ever), and a notice on enrollment when the host name
   is already known, with "replace" in the UI: the old entry is revoked and its alerts closed.

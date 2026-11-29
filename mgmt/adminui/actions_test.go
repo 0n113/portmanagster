@@ -158,6 +158,11 @@ func (h *harness) upload(path, content, cookie, csrf string) *httptest.ResponseR
 
 var tokenRe = regexp.MustCompile(`--token ([0-9a-f]{48})`)
 
+const (
+	fieldUses = "uses"
+	testURL   = "https://x:1"
+)
+
 func TestTokenAndComputerActions(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -179,9 +184,14 @@ func TestTokenAndComputerActions(t *testing.T) {
 	if strings.Contains(h.get("/tokens", cookie), m[1]) {
 		t.Fatal("the token must be shown only once")
 	}
-	wantError(t, h.post("/tokens", url.Values{fieldGroup: {groupLab}, fieldValid: {"9999h"}, fieldURL: {"https://x:1"}}, cookie, csrf), "validity")
+	// A token for several computers.
+	w = h.post("/tokens", url.Values{fieldGroup: {groupLab}, fieldValid: {"24h"}, fieldUses: {"25"}, fieldURL: {"https://pm.example.lan:8443"}}, cookie, csrf)
+	mustContain(t, "multi-use token", w.Body.String(), "25 computers", "0/25")
+	wantError(t, h.post("/tokens", url.Values{fieldGroup: {groupLab}, fieldValid: {"24h"}, fieldUses: {"0"}, fieldURL: {testURL}}, cookie, csrf), fieldUses)
+	wantError(t, h.post("/tokens", url.Values{fieldGroup: {groupLab}, fieldValid: {"24h"}, fieldUses: {"x"}, fieldURL: {testURL}}, cookie, csrf), fieldUses)
+	wantError(t, h.post("/tokens", url.Values{fieldGroup: {groupLab}, fieldValid: {"9999h"}, fieldURL: {testURL}}, cookie, csrf), "validity")
 	wantError(t, h.post("/tokens", url.Values{fieldGroup: {groupLab}, fieldValid: {"1h"}, fieldURL: {"http://x:1"}}, cookie, csrf), "https://host:port")
-	wantError(t, h.post("/tokens", url.Values{fieldGroup: {"nope"}, fieldValid: {"1h"}, fieldURL: {"https://x:1"}}, cookie, csrf), "no group")
+	wantError(t, h.post("/tokens", url.Values{fieldGroup: {"nope"}, fieldValid: {"1h"}, fieldURL: {testURL}}, cookie, csrf), "no group")
 
 	// Revoke the new token by its ID; used tokens cannot be revoked.
 	tokens, _ := h.store.Tokens()
@@ -231,7 +241,7 @@ func TestTokenAndComputerActions(t *testing.T) {
 			actions = append(actions, e.Action)
 		}
 	}
-	if strings.Join(actions, ",") != "computer.revoke,computer.move,token.revoke,token.create" {
+	if strings.Join(actions, ",") != "computer.revoke,computer.move,token.revoke,token.create,token.create" {
 		t.Fatalf("audit: %v", actions)
 	}
 }
