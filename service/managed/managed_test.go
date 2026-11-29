@@ -1,6 +1,7 @@
 package managed
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -514,5 +515,97 @@ func TestEnrollPullApply(t *testing.T) {
 	}
 	if len(e.a.policy) != 0 || !sameValue(e.a.userValue(keyAskTimeout), 44) {
 		t.Fatalf("leave: policy %v, user value %v", e.a.policy, e.a.userValue(keyAskTimeout))
+	}
+}
+
+func TestImportPolicyFile(t *testing.T) {
+	t.Parallel()
+
+	e := newTestEnv(t)
+	ctx := context.Background()
+
+	_, err := e.m.Import([]byte(`{}`))
+	if !errors.Is(err, errNotEnrolled) {
+		t.Fatalf("import before enrollment: %v", err)
+	}
+	st, err := e.m.Enroll(ctx, e.enrollReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, before := st.ComputerID, st.AppliedVersion
+	_, oldPolicy, err := e.srv.ExportPolicy(id, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A change on the server, carried to the computer as a file.
+	err = e.srv.Store.SetGroupPolicy("office", map[string]any{keyAskTimeout: 55}, []string{keyAskTimeout}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, newPolicy, err := e.srv.ExportPolicy(id, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err = e.m.Import(newPolicy)
+	if err != nil {
+		t.Fatalf("import: %v", err)
+	}
+	if v := e.a.effectiveValue(keyAskTimeout); !sameValue(v, 55) || st.AppliedVersion <= before ||
+		st.LastImport.IsZero() {
+		t.Fatalf("imported policy not applied: %v, %+v", v, st)
+	}
+	stored, err := os.ReadFile(e.m.dir.path(filePolicy))
+	if err != nil || !bytes.Equal(stored, newPolicy) {
+		t.Fatalf("imported policy not stored: %v", err)
+	}
+	// The same file again is fine.
+	if _, err = e.m.Import(newPolicy); err != nil { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("same policy again: %v", err)
+	}
+
+	// Refused: an older file, a changed file, a policy of another
+	// computer, a file that is too large.
+	if _, err = e.m.Import(oldPolicy); !errors.Is(err, policy.ErrRollback) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("older policy: %v", err)
+	}
+	changed := bytes.Replace(newPolicy, []byte(`55`), []byte(`66`), 1)
+	if _, err = e.m.Import(changed); err == nil { //nolint:noinlineerr // Table of checks.
+		t.Fatal("a changed policy must be refused")
+	}
+	other, err := e.srv.Store.CreateToken("office", time.Hour, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e2 := *e
+	e2.token = other
+	m2 := &Managed{mgr: mgr.New("managed-test-2"), dir: stateDir(filepath.Join(t.TempDir(), stateDirName)), applier: newFakeApplier()}
+	st2, err := m2.Enroll(ctx, e2.enrollReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, otherPolicy, err := e.srv.ExportPolicy(st2.ComputerID, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.m.Import(otherPolicy); !errors.Is(err, policy.ErrWrongComputer) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("policy of another computer: %v", err)
+	}
+	if _, err = e.m.Import(make([]byte, maxPolicySize+1)); !errors.Is(err, errPolicyTooLarge) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("large file: %v", err)
+	}
+	if v := e.a.effectiveValue(keyAskTimeout); !sameValue(v, 55) {
+		t.Fatalf("a refused file changed the policy: %v", v)
+	}
+
+	// No export for a revoked or unknown computer.
+	if err = e.srv.Store.Revoke(st2.ComputerID); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	if _, _, err = e.srv.ExportPolicy(st2.ComputerID, time.Now()); err == nil || !strings.Contains(err.Error(), "revoked") { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("export for a revoked computer: %v", err)
+	}
+	if _, _, err = e.srv.ExportPolicy("unknown", time.Now()); !errors.Is(err, server.ErrNotFound) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("export for an unknown computer: %v", err)
 	}
 }

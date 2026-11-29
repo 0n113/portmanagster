@@ -8,6 +8,13 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Policy files for computers without a connection to the management server (air-gapped
+  networks): `portmanagster-server computer export-policy ID...|--group NAME --out DIR` writes
+  the signed policy of each computer (audited), `portmaster-core manage import FILE` applies it
+  with the same checks as a pull (pinned key, this computer, no rollback); `manage status`
+  shows `lastImport`.
+- ROADMAP: steps 5 to 9 (rollout and life cycle of computers, Portmaster versions, running the
+  server, automation and audit, finer policies).
 - Container image of portmanagster-server (`packaging/server/Containerfile`,
   `build-image.sh`): the static binary on an empty base, non-root (65532), data directory as
   volume; CI builds it for amd64 and arm64 and runs init, serve, backup and restore in it; a

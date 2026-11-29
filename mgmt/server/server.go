@@ -323,6 +323,24 @@ func (s *Server) PolicyFor(c *Computer, now time.Time) ([]byte, error) {
 	}, key)
 }
 
+// ExportPolicy returns the signed policy of a computer for a file, for
+// computers without a connection to the server; the client applies it with
+// "portmaster-core manage import". It is the same policy a pull returns.
+func (s *Server) ExportPolicy(id string, now time.Time) (*Computer, []byte, error) {
+	c, err := s.Store.Computer(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.Revoked {
+		return nil, nil, fmt.Errorf("%s: %w", id, errRevoked)
+	}
+	signed, err := s.PolicyFor(c, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, signed, nil
+}
+
 // notify passes alert events to Notify and logs them.
 func (s *Server) notify(events []AlertEvent) {
 	for _, ev := range events {

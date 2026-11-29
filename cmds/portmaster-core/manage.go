@@ -72,6 +72,21 @@ var managePullCmd = &cobra.Command{
 	},
 }
 
+var manageImportCmd = &cobra.Command{
+	Use:           "import FILE",
+	Short:         "Apply a signed policy from a file (exported on the server with computer export-policy), for computers without a connection to the server",
+	Args:          cobra.ExactArgs(1),
+	SilenceUsage:  true,
+	SilenceErrors: true, // main prints the error.
+	RunE: func(cmd *cobra.Command, args []string) error {
+		data, err := os.ReadFile(args[0])
+		if err != nil {
+			return err
+		}
+		return printAPIResult(syncRequest(cmd.Context(), http.MethodPost, "managed/import", url.Values{}, mimeJSON, data))
+	},
+}
+
 var manageLeaveCmd = &cobra.Command{
 	Use:           "leave",
 	Short:         "Remove the enrollment; the applied settings stay",
@@ -93,7 +108,7 @@ func init() {
 	for _, f := range []string{"server", "token", "server-fp", "policy-key-fp"} {
 		_ = manageEnrollCmd.MarkFlagRequired(f)
 	}
-	manageCmd.AddCommand(manageEnrollCmd, manageStatusCmd, managePullCmd, manageLeaveCmd)
+	manageCmd.AddCommand(manageEnrollCmd, manageStatusCmd, managePullCmd, manageImportCmd, manageLeaveCmd)
 	rootCmd.AddCommand(manageCmd)
 }
 

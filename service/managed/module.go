@@ -30,6 +30,8 @@ const PullInterval = 5 * time.Minute
 var (
 	errOnlyOne     = errors.New("only one instance allowed")
 	errNotEnrolled = errors.New("this computer is not enrolled")
+	// errPolicyTooLarge is returned for a policy file over maxPolicySize.
+	errPolicyTooLarge = errors.New("policy file too large")
 )
 
 // Managed is the management client module.
@@ -73,6 +75,9 @@ type Status struct {
 	LastSuccess    time.Time `json:"lastSuccess,omitzero"`
 	LastError      string    `json:"lastError,omitempty"`
 	LastReport     time.Time `json:"lastReport,omitzero"`
+	// LastImport is the time of the last policy applied from a file
+	// (manage import), for networks without a connection to the server.
+	LastImport time.Time `json:"lastImport,omitzero"`
 	// LastReportError is the error of the last report, empty if it was sent.
 	LastReportError string `json:"lastReportError,omitempty"`
 	// Overridden lists the policy defaults (unlocked settings) a local
@@ -234,6 +239,35 @@ func (m *Managed) Enroll(ctx context.Context, r *EnrollRequest) (Status, error) 
 		m.puller.Repeat(PullInterval)
 	}
 	return m.Status(), err
+}
+
+// Import verifies and applies a signed policy from a file, for computers
+// without a connection to the server: the policy the server exports with
+// "computer export-policy". It is checked like a pulled policy (signature
+// of the pinned key, this computer, not older than the applied one).
+func (m *Managed) Import(data []byte) (Status, error) {
+	if len(data) > maxPolicySize {
+		return m.Status(), errPolicyTooLarge
+	}
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if !m.dir.enrolled() {
+		return m.Status(), errNotEnrolled
+	}
+	st, err := m.dir.loadState()
+	if err != nil {
+		return m.Status(), err
+	}
+	err = m.verifyAndApply(st, data, true, true)
+	if err != nil {
+		log.Warningf("managed: policy import failed: %s", err)
+		return m.Status(), err
+	}
+	m.statusLock.Lock()
+	m.status.LastImport = time.Now()
+	m.statusLock.Unlock()
+	log.Infof("managed: imported policy %d from a file", st.AppliedVersion)
+	return m.Status(), nil
 }
 
 // Leave removes the enrollment. The values of the last applied policy stay
@@ -571,6 +605,18 @@ func (m *Managed) registerAPI() error {
 				return nil, err
 			}
 			return m.Status(), nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	err = api.RegisterEndpoint(api.Endpoint{
+		Name:        "Import Policy",
+		Description: "Verifies and applies a signed policy from a file (exported on the server with computer export-policy).",
+		Path:        "managed/import",
+		Write:       api.PermitAdmin,
+		StructFunc: func(ar *api.Request) (any, error) {
+			return m.Import(ar.InputData)
 		},
 	})
 	if err != nil {
