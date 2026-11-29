@@ -136,3 +136,24 @@ filebeat.inputs:
 
 Graylog: ship with the Filebeat config above to a Beats input (JSON fields are extracted automatically),
 or send GELF from Fluent Bit (`Name gelf`) to a GELF input.
+
+## Grafana dashboard
+
+`grafana/portmaster-connections.json` shows the connections from Loki: connections, blocked,
+blocked by filter lists and computers in the time range; connections by verdict over time; the
+computers, apps and domains with the most blocked connections; blocks per filter list; countries
+and apps of allowed connections; and the latest connections a filter list blocked. A text box
+filters by computer (regular expression on `host`).
+
+It expects the labels of the Promtail config above: `job="portmaster"` and `verdict` (the other
+fields are read from the JSON line). With the rsyslog receiver from [Syslog](#syslog), let
+Promtail or Alloy read `/var/log/remote/*/portmaster.json` with the same pipeline.
+
+Import: Grafana → Dashboards → New → Import, upload the file; choose the Loki data source in the
+"Loki" selector at the top of the dashboard.
+Or provision it with a file provider (`/etc/grafana/provisioning/dashboards/`).
+
+`grafana/test/test-dashboard.sh` starts Loki and Grafana in containers (podman or docker,
+default images `grafana/grafana-oss:12.1.1` and `grafana/loki:3.5.3`), loads the dashboard,
+pushes sample events and checks the result of every panel query. `KEEP=1` keeps Grafana running
+to look at it. Run it after changing the dashboard.
