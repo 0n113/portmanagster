@@ -194,6 +194,8 @@ func (ui *UI) Handler() http.Handler {
 	private.HandleFunc("POST /tokens/{id}/revoke", ui.handleTokenRevoke)
 	private.HandleFunc("POST /computers/{id}/move", ui.handleComputerMove)
 	private.HandleFunc("POST /computers/{id}/revoke", ui.handleComputerRevoke)
+	private.HandleFunc("POST /computers/{id}/replace", ui.handleComputerReplace)
+	private.HandleFunc("POST /computers/{id}/remove", ui.handleComputerRemove)
 	private.HandleFunc("POST /logout", ui.handleLogout)
 	public.Handle("/", ui.requireSession(private))
 

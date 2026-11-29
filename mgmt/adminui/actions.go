@@ -42,6 +42,9 @@ var notices = map[string]string{ //nolint:gosec // Message keys, no credentials.
 	"computer-moved":      "Computer moved. It gets the policy of its new group with its next pull.",
 	"computer-revoked":    "Computer revoked. The server rejects its certificate from now on.",
 	"computer-unknown":    "There is no computer with this ID.",
+	"computer-removed":    "Computer removed with its alerts, block summaries and backup state.",
+	"computer-replaced":   "The older entry is revoked; its open alerts are resolved with the next check.",
+	"computer-not-same":   "Only an older entry with the same host name can be replaced by an active one.",
 	"computer-same-group": "The computer is in this group already.",
 	"token-unknown":       "There is no unused token with this ID.",
 	"group-not-deleted":   "The group still has computers (revoked ones count too); move them first.",
@@ -385,6 +388,40 @@ func (ui *UI) handleComputerRevoke(w http.ResponseWriter, r *http.Request) {
 	default:
 		ui.audit(r, "computer.revoke", id, "")
 		redirect(w, r, computerPath(id), "computer-revoked")
+	}
+}
+
+func (ui *UI) handleComputerRemove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	c, err := ui.store.RemoveComputer(id)
+	switch {
+	case errors.Is(err, server.ErrNotFound):
+		redirect(w, r, "/computers", "computer-unknown")
+	case errors.Is(err, server.ErrNotRevoked):
+		http.Error(w, "revoke the computer first", http.StatusConflict)
+	case err != nil:
+		ui.internalError(w, "remove computer", err)
+	default:
+		ui.audit(r, "computer.remove", id, c.Hostname)
+		redirect(w, r, "/computers", "computer-removed")
+	}
+}
+
+// handleComputerReplace revokes the computer in the path because the
+// computer in the form field "by" took its place.
+func (ui *UI) handleComputerReplace(w http.ResponseWriter, r *http.Request) {
+	old, by := r.PathValue("id"), r.PostFormValue("by")
+	err := ui.store.ReplaceComputer(old, by)
+	switch {
+	case errors.Is(err, server.ErrNotFound):
+		redirect(w, r, "/computers", "computer-unknown")
+	case errors.Is(err, server.ErrNotSameHost), errors.Is(err, server.ErrReplaceOlder):
+		redirect(w, r, computerPath(by), "computer-not-same")
+	case err != nil:
+		ui.internalError(w, "replace computer", err)
+	default:
+		ui.audit(r, "computer.replace", old, "by "+by)
+		redirect(w, r, computerPath(by), "computer-replaced")
 	}
 }
 

@@ -2,6 +2,7 @@ package adminui
 
 import (
 	"bytes"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/safing/portmaster/mgmt/server"
 )
@@ -261,5 +263,63 @@ func TestViewerSeesNoForms(t *testing.T) {
 	}
 	if w := h.post("/groups", url.Values{fieldName: {"x"}}, cookie, csrf); w.Code != http.StatusForbidden {
 		t.Fatalf("viewer create group: %d", w.Code)
+	}
+}
+
+func TestReplaceAndRemoveComputer(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	secret := h.addTOTPAdmin(testAdmin, server.RoleAdmin)
+	ids := h.seed()
+	cookie, csrf := h.login(testAdmin, secret)
+
+	// The computer "silent" is enrolled again, e.g. after a reinstall.
+	token, err := h.store.CreateToken("office", time.Hour, h.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.now = h.now.Add(time.Minute)
+	again := &server.Computer{Hostname: "silent", OS: "linux"}
+	if err = h.store.Enroll(token, again, h.now, func(string) (string, error) { return "sha256:fp2", nil }); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	oldPath, newPath := "/computers/"+ids["silent"], "/computers/"+again.ID
+	page := h.get(newPath, cookie)
+	mustContain(t, "new entry", page, "Same host name", ids["silent"], "Replace by this computer")
+	if strings.Contains(h.get(oldPath, cookie), "Replace by this computer") {
+		t.Fatal("the older entry must not offer to replace the newer one")
+	}
+	mustContain(t, "dashboard", h.get("/", cookie), "host name of another active computer")
+
+	// Replace: the old entry is revoked; only same host names.
+	wantRedirect(t, h.post("/computers/"+ids["healthy"]+"/replace", url.Values{"by": {again.ID}}, cookie, csrf), newPath, "computer-not-same")
+	wantRedirect(t, h.post(oldPath+"/replace", url.Values{"by": {again.ID}}, cookie, csrf), newPath, "computer-replaced")
+	if c, _ := h.store.Computer(ids["silent"]); !c.Revoked {
+		t.Fatal("the replaced entry must be revoked")
+	}
+	if strings.Contains(h.get(newPath, cookie), "Same host name") {
+		t.Fatal("no twin left after the replace")
+	}
+
+	// Remove: only revoked computers.
+	if w := h.post(newPath+"/remove", nil, cookie, csrf); w.Code != http.StatusConflict {
+		t.Fatalf("remove an active computer: %d", w.Code)
+	}
+	mustContain(t, "revoked entry", h.get(oldPath, cookie), "Remove computer")
+	wantRedirect(t, h.post(oldPath+"/remove", nil, cookie, csrf), "/computers", "computer-removed")
+	if _, err = h.store.Computer(ids["silent"]); !errors.Is(err, server.ErrNotFound) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("removed: %v", err)
+	}
+	wantRedirect(t, h.post(oldPath+"/remove", nil, cookie, csrf), "/computers", "computer-unknown")
+
+	log, _ := h.store.AuditLog(time.Time{}, 5)
+	var actions []string
+	for _, e := range log {
+		if e.Actor == "admin:"+testAdmin && e.Action != "login" {
+			actions = append(actions, e.Action+" "+e.Object)
+		}
+	}
+	if strings.Join(actions, ",") != "computer.remove "+ids["silent"]+",computer.replace "+ids["silent"] {
+		t.Fatalf("audit: %v", actions)
 	}
 }

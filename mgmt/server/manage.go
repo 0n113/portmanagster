@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -102,4 +103,89 @@ func (s *Store) RevokeToken(id string) (group string, err error) {
 		return "", fmt.Errorf("token %s: %w", id, ErrTokenUsed)
 	}
 	return group, s.exec(`DELETE FROM tokens WHERE hash = ?`, hash)
+}
+
+// ErrNotRevoked is returned when a computer that is not revoked is removed.
+var ErrNotRevoked = errors.New("revoke the computer first")
+
+// RemoveComputer deletes a revoked computer with its alerts, block
+// summaries, apps and backup state, e.g. a scrapped or reinstalled one. It
+// returns the removed computer. The audit log keeps its entries.
+func (s *Store) RemoveComputer(id string) (c *Computer, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err = s.computer(id)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Revoked {
+		return nil, fmt.Errorf("computer %s: %w", id, ErrNotRevoked)
+	}
+	defer sqlitex.Save(s.conn)(&err)
+	for _, table := range []string{"alerts", "blocks", "apps", "backups"} {
+		// The table names are constants.
+		err = s.exec(`DELETE FROM `+table+` WHERE computer = ?`, id)
+		if err != nil {
+			return nil, err
+		}
+	}
+	err = s.exec(`DELETE FROM computers WHERE id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// SameHostname returns the other computers that are not revoked and have the
+// host name of c, oldest first: usually earlier enrollments of a reinstalled
+// computer, which can be replaced by c (see ReplaceComputer).
+func (s *Store) SameHostname(c *Computer) ([]*Computer, error) {
+	if c.Hostname == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []*Computer
+	err := sqlitex.Execute(s.conn, `SELECT `+computerColumns+` FROM computers
+		WHERE hostname = ? AND id != ? AND revoked = 0 ORDER BY enrolled, id`, &sqlitex.ExecOptions{
+		Args: []any{c.Hostname, c.ID},
+		ResultFunc: func(stmt *sqlite.Stmt) error {
+			list = append(list, scanComputer(stmt))
+			return nil
+		},
+	})
+	return list, err
+}
+
+// ErrNotSameHost is returned when a computer is replaced by one with another
+// host name, or by itself.
+var ErrNotSameHost = errors.New("the computers must be two different entries with the same host name")
+
+// ErrReplaceOlder is returned when a computer is replaced by an entry that
+// was enrolled before it.
+var ErrReplaceOlder = errors.New("only an older entry can be replaced by a newer one")
+
+// ReplaceComputer revokes the computer old because the computer by took its
+// place (same host name, e.g. after a reinstall). The open condition alerts
+// of old are resolved at the next check; its history stays until it is
+// removed.
+func (s *Store) ReplaceComputer(old, by string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, err := s.computer(old)
+	if err != nil {
+		return err
+	}
+	n, err := s.computer(by)
+	if err != nil {
+		return err
+	}
+	if o.ID == n.ID || o.Hostname != n.Hostname || n.Revoked {
+		return ErrNotSameHost
+	}
+	if n.Enrolled.Before(o.Enrolled) {
+		// The arguments are swapped: the newer entry is the one in use.
+		return fmt.Errorf("%w: %s was enrolled before %s", ErrReplaceOlder, by, old)
+	}
+	return s.exec(`UPDATE computers SET revoked = 1 WHERE id = ?`, old)
 }
