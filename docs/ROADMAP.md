@@ -151,14 +151,13 @@ to trust it over years: monitoring, limits that are known, and a plan for a dead
   1,000, 5,000 and 11,000 computers, numbers in management-server.md ("Limits and load
   test"): no errors; the client API is not the limit up to about 10,000 computers with full
   block summaries.
-- Block summaries at scale (found by the load test): the page "Blocks" and `blocks` sum all
-  rows of the selected hours under the database lock, 15 s with 11,000 computers and 2.2
-  million rows, while pulls and reports wait. Keep an hourly sum over all computers (or per
-  group) next to the per-computer rows, written with each report, and read the page from
-  it; run long admin queries on a second, read-only connection so the client API never
-  waits for them. Size M. Needs: nothing.
-  Test: the load test with 5,000 computers while the page is open: pull p99 stays below
-  50 ms; the page answers in under a second.
+- Done: block summaries at scale: the server keeps hourly sums per group over all computers
+  (`block_sums`, `block_keys`, `block_last`) next to the per-computer rows, in memory and
+  written every 30 seconds in small batches, and the page "Blocks" and `blocks` read them:
+  0.4 s instead of 15 s with 11,000 computers and 2.2 million rows. Load test with 5,000
+  computers and `blocks` every 30 seconds: pull p99 36 ms, report p99 43 ms, no errors,
+  `blocks` 0.15 to 0.5 s. Commands that open the database while the server writes no longer
+  fail with "database is locked".
 - Computer list without loading every report: the computer list, the dashboard, the metrics
   and the silent check read every computer with its last report (190 ms with 11,000
   computers, under the database lock). Read only the columns they need, and page the

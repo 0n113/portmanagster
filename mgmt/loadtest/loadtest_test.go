@@ -57,7 +57,7 @@ func TestRun(t *testing.T) {
 
 	res, err := Run(context.Background(), Config{
 		URL: ts.URL, CA: ca, Tokens: tokens, Clients: 12, Enrollers: 4,
-		Interval: 500 * time.Millisecond, Duration: 3 * time.Second,
+		Interval: 500 * time.Millisecond, Duration: 5 * time.Second,
 		Blocks: policy.MaxBlocks, Apps: 50, MetricsURL: ms.URL + "/metrics", ScrapeEvery: 300 * time.Millisecond,
 	})
 	if err != nil {

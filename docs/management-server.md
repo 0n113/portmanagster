@@ -414,7 +414,9 @@ minutes, so a summary covers at most the last 10 minutes; a report that does not
 server is not repeated.
 
 The server keeps the summaries only of groups with the opt-in (and drops them otherwise),
-summed per computer and hour, for `serve --block-retention` (default 720h, pruned every hour).
+summed per computer and hour, for `serve --block-retention` (default 720h, pruned every hour),
+and summed per group and hour over all computers for the page "Blocks" (written every 30
+seconds, so the page lags at most that long).
 Reports are limited to 512 KiB and 200 entries. The UI shows the largest blocks of the last 24
 hours on the computer and group pages and all of them on the page "Blocks", filtered by group,
 computer, app, list, domain or IP and period; `portmanagster-server blocks` shows the same on
@@ -782,13 +784,16 @@ Plan for up to 10,000 computers per server with full block summaries.
 What grows and what is slow, at these numbers:
 
 - **Block summaries** are summed per computer and hour: a computer adds up to 200 rows per hour,
-  about 300 bytes each with the index. 1,000 computers with full summaries add up to
-  60 MB per hour, about 1.4 GB per day, and keep `--block-retention` (30 days) of it. Turn
+  about 350 bytes each with the index and the sums. 1,000 computers with full summaries add
+  up to 70 MB per hour, about 1.7 GB per day, and keep `--block-retention` (30 days) of it. Turn
   `group block-summary` on only where needed, or lower `--block-retention`.
-- **The page "Blocks" and `blocks`** sum all rows of the selected hours: with 11,000 computers
-  and 2.2 million rows in one hour, `blocks --since 1h` took 15 seconds. In the admin UI the
-  query runs inside the server and holds the database for that time, so pulls and reports
-  wait. Filter by group or computer on large networks (see the roadmap, step 7).
+- **The page "Blocks" and `blocks`** read hourly sums over all computers, which the server
+  writes every 30 seconds next to the per-computer rows: with 11,000 computers and 2.2 million
+  rows in one hour, `blocks --since 1h` takes 0.4 s (15 s before the sums), `--since 720h`
+  0.4 s. With 5,000 computers and `blocks` every 30 seconds during the run, pulls stayed at
+  p99 36 ms and reports at 43 ms. Filtered by one computer, they read its own rows. The sums
+  keep the group of a computer at the time of the block; the column "Computers" counts the
+  computers now in the group.
 - **The computer list, the dashboard, the metrics and the silent check** load every computer:
   a metrics scrape took 9 ms with 1,000, 43 ms with 6,000 and 190 ms with 11,000 computers.
 

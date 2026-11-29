@@ -195,12 +195,19 @@ pre-releases carry a `-rcN` suffix.
   `portmaster_app_rules` writes and imports such rule profiles per host.
 
 ### Changed
+- The page "Blocks" and `portmanagster-server blocks` read hourly sums over all computers
+  (written every 30 seconds) instead of summing the rows of every computer under the database
+  lock: 0.4 s instead of 15 s with 11,000 computers, and pulls and reports no longer wait for
+  it. The group of a block is now the group of the computer at the time of the block.
+  Existing block summaries are summed once at the first start.
 - `portmanagster-server restore` raises the policy sequence by 1,000,000, so computers that
   applied newer policies of the lost server accept the restored server's policy with their
   first pull (no refused pull, no `error` alert). The server raises no silent or backup alerts
   in the first 15 minutes after its start, when every computer looks silent after an outage.
 
 ### Fixed
+- Commands of `portmanagster-server` (e.g. `blocks`) failed at times with "database is
+  locked" while the server was writing; opening the database now waits for the server.
 - `portmanagster-server restore` into an existing empty directory failed when the directory
   could not be removed (a mount point, e.g. a container volume); it is now kept and filled.
 - integrations/siem README: an agent needs `logcollector.remote_commands=1` (not

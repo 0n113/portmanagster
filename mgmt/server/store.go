@@ -189,6 +189,8 @@ type Store struct {
 
 	mu   sync.Mutex
 	conn *sqlite.Conn
+	// sums are the block sums not yet written (see FlushBlockSums).
+	sums blockSums
 }
 
 // Group is a group of computers with the same policy.
@@ -267,7 +269,7 @@ func OpenStore(path string) (*Store, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("enable foreign keys: %w", err)
 	}
-	err = sqlitex.ExecuteScript(conn, schema, nil)
+	err = createSchema(conn)
 	if err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("create schema: %w", err)
@@ -277,7 +279,37 @@ func OpenStore(path string) (*Store, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("migrate schema: %w", err)
 	}
+	err = fillBlockSums(conn)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("sum block summaries: %w", err)
+	}
 	return &Store{conn: conn}, nil
+}
+
+// createSchema creates the tables in a write transaction from the start: the
+// script also writes, and a read transaction that starts writing fails at
+// once, without the busy timeout, when the server wrote in between (e.g. a
+// CLI command while the server runs).
+func createSchema(conn *sqlite.Conn) error {
+	return immediate(conn, func() error {
+		return sqlitex.ExecuteScript(conn, schema+schemaBlockSums, nil)
+	})
+}
+
+// immediate runs fn in a write transaction, begun at once and waiting for
+// other writers up to the busy timeout.
+func immediate(conn *sqlite.Conn, fn func() error) error {
+	err := sqlitex.ExecuteTransient(conn, "BEGIN IMMEDIATE", nil)
+	if err != nil {
+		return err
+	}
+	err = fn()
+	if err != nil {
+		_ = sqlitex.ExecuteTransient(conn, "ROLLBACK", nil)
+		return err
+	}
+	return sqlitex.ExecuteTransient(conn, "COMMIT", nil)
 }
 
 func migrate(conn *sqlite.Conn) error {
@@ -309,7 +341,7 @@ func migrate(conn *sqlite.Conn) error {
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.conn.Close()
+	return errors.Join(s.flushBlockSums(), s.conn.Close())
 }
 
 // PolicySeq returns the current policy sequence.
