@@ -805,13 +805,58 @@ server and must enroll again; policy changes after it are lost (see below).
    their pinned policy key and offline key, and continue with their next pull; `computer
    list` shows them as they report.
 
-Policy versions come from the database. If the backup is older than the last policy change,
-a computer refuses the older version with its next pull and keeps its policy; its report
-moves the sequence of the server above its version, so the pull after that applies the
-policy of the restored server. The refused pull raises the `error` alert, which resolves with the next
-good pull. Repeat changes made after the backup. With offline signing,
-the computers keep a newer signed group policy than the one in the backup: publish the
-group again with a new signature.
+Policy versions come from the database. The computers may have applied policies of the lost
+server that are newer than the backup, and refuse older versions as a rollback; so `restore`
+raises the policy sequence by 1,000,000 (the audit entry says so), and the first pull from
+the restored server applies its policy at once. Changes made after the backup are lost:
+repeat them. Should a computer still be ahead (more than a million changes since the
+backup), it refuses one pull and its report moves the sequence above its version. With
+offline signing, the computers keep a newer signed group policy than the one in the backup:
+publish the group again with a new signature.
+
+For 15 minutes after its start the server raises no silent or backup alerts: after an outage
+every computer looks silent until its next pull (every 5 minutes) and report.
+
+### Warm standby
+
+High availability is not a goal: while the server is down, the computers keep enforcing their
+last policy, and nothing but enrollments, policy changes and the central view waits for it.
+A warm standby shortens the outage from "reinstall and restore" to a few minutes:
+
+1. Install the package on a second host; do not run `init` and do not enable the service.
+2. Copy every verified backup of the primary to the standby, e.g. with `BACKUP_PIPE` in
+   `/etc/default/portmanagster-server-backup` of the primary (an SSH key of root that may
+   only write this file), or with restic. Keep the files root-only: they hold the CA and the
+   policy keys.
+   ```bash
+   BACKUP_PIPE="ssh root@standby 'umask 077; cat >/var/backups/pm-latest.tgz.part && mv /var/backups/pm-latest.tgz.part /var/backups/pm-latest.tgz'"
+   ```
+3. On the standby, check the copy every day: `portmanagster-server backup verify
+   /var/backups/pm-latest.tgz` (a cron job or timer that alerts when it fails).
+4. Failover, when the primary is lost:
+   ```bash
+   systemctl stop portmanagster-server            # on the primary, if it still runs
+   portmanagster-server --dir /var/lib/portmanagster restore /var/backups/pm-latest.tgz
+   # point the DNS name (or move the IP address) the computers enrolled with to the standby
+   systemctl enable --now portmanagster-server portmanagster-server-backup.timer
+   portmanagster-server --dir /var/lib/portmanagster status --check --url https://127.0.0.1:8443
+   ```
+   The computers keep their certificates and pinned keys and continue with their next pull;
+   use a short DNS TTL (e.g. 300 s) for the name. Computers enrolled with an IP address need
+   that address on the standby.
+5. Never run both: two servers with the same keys and diverging databases hand out
+   different policies under the same sequence. When the old primary comes back, wipe its data
+   directory or make it the new standby.
+
+Lost with a failover: everything after the restored backup. Computers enrolled after it are
+unknown to the standby (they get 403, raise no alert on the server, and must enroll again with
+a new token); policy, group and token changes after it must be repeated; reports, alerts and
+the audit log since then are gone. With a daily backup that is at most one day; run the
+backup timer more often (`systemctl edit portmanagster-server-backup.timer`) to lose less.
+
+The failover is tested by `TestWarmStandby` (two servers, one client, policy changes after
+the backup) and was run with a Portmaster client in the Linux VM: the first pull from the
+standby applied its policy without a refused pull and without alerts.
 
 ### Upgrades
 

@@ -165,11 +165,11 @@ to trust it over years: monitoring, limits that are known, and a plan for a dead
   `/etc/default/portmanagster-server-backup`). The age of the last good backup is on the
   dashboard, in `status --max-backup-age` and in the metrics. Tested in CI under systemd: a
   broken database fails the unit and keeps the older files.
-- Warm standby, documented and tested: restore the nightly backup on a second host, switch
-  the DNS name. High availability stays a non-goal; clients keep their last policy while
-  the server is down. The page says what is lost (enrollments and policy changes since the
-  backup) and how the policy sequence recovers. Size S. Needs: scheduled backup.
-  Test: container test with two servers and one client, as in the restore test of D4.
+- Done: warm standby: documented in management-server.md ("Warm standby": copy, daily
+  verify, failover, what is lost). `restore` raises the policy sequence by 1,000,000, so the
+  computers accept the restored server's policy with the first pull instead of refusing it as
+  a rollback; no silent or backup alerts in the first 15 minutes after a start. Tested with
+  two servers and one client (`TestWarmStandby`) and with the Linux VM client.
 
 ## Step 8: automation, audit and compliance
 

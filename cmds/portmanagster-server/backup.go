@@ -134,7 +134,7 @@ address as before (the one in its certificate).`,
 		}
 		detail := "backup of " + m.Created.Format(time.DateTime+" MST")
 		err = withStore(func(s *server.Store) error {
-			return s.Audit(cliActor, "server.restore", "server", detail, time.Now())
+			return s.Restored(cliActor, detail, time.Now())
 		})
 		if err != nil {
 			return err

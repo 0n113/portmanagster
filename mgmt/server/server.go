@@ -73,11 +73,26 @@ type Server struct {
 
 	// counters of the client API since the start, for the metrics.
 	counters apiCounters
+
+	// Started is the start of the server; the silent and backup alerts
+	// wait StartGrace after it.
+	Started time.Time
 }
 
-// CheckSilent raises and resolves the silent alerts and notifies them.
+// StartGrace is the time after the start of the server in which no silent
+// or backup alerts are raised or resolved: after an outage, or on a standby
+// server restored from a backup, every computer looks silent until its next
+// pull (every 5 minutes) and report.
+const StartGrace = 15 * time.Minute
+
+// CheckSilent raises and resolves the silent alerts and notifies them; not
+// in the StartGrace after the start.
 func (s *Server) CheckSilent() error {
-	events, err := s.Store.CheckSilent(s.Now())
+	now := s.Now()
+	if now.Sub(s.Started) < StartGrace {
+		return nil
+	}
+	events, err := s.Store.CheckSilent(now)
 	s.notify(events)
 	return err
 }
@@ -196,6 +211,7 @@ func Load(dir string, logger *slog.Logger) (*Server, error) {
 		PolicyPub:  string(trimNL(pubText)),
 		Log:        logger,
 		Now:        time.Now,
+		Started:    time.Now(),
 	}, nil
 }
 
