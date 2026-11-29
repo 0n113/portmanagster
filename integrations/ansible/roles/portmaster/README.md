@@ -1,8 +1,8 @@
 # Ansible role: portmaster
 
-Installs, configures and checks [Portmaster](../../../../docs/central-management.md) on Linux
+Installs, configures and checks [Portmaster](https://github.com/0n113/portmanagster/blob/development/docs/central-management.md) on Linux
 hosts through `portmaster-core` (settings and profile import/export, `status`). Needs only
-ansible-core (2.12+), no extra collections, and `become: true`. Without gathered facts the
+ansible-core (2.15+), no extra collections, and `become: true`. Without gathered facts the
 role collects the minimal facts it needs for the install itself.
 
 Order: sshd profile file, install and first start, wait until ready, sshd profile import,
@@ -45,7 +45,7 @@ See [example-playbook.yml](../../example-playbook.yml).
 | `portmaster_profiles` | `[]` | Profile export files on the controller. |
 | `portmaster_profiles_allow_unknown` | `false` | `--allow-unknown` for profiles. |
 | `portmaster_profiles_force` | `false` | Import all profiles on every run, not only changed files. |
-| `portmaster_app_rules` | `[]` | Profiles from `{name, path, endpoints, service_endpoints}` that limit an app to given destinations, e.g. a backup agent to the backup server; see [backup-agents](../../../backup-agents/README.md). Imported like `portmaster_profiles`. |
+| `portmaster_app_rules` | `[]` | Profiles from `{name, path, endpoints, service_endpoints}` that limit an app to given destinations, e.g. a backup agent to the backup server; see [backup-agents](https://github.com/0n113/portmanagster/blob/development/integrations/backup-agents/README.md). Imported like `portmaster_profiles`. |
 | `portmaster_ssh_access` | `true` | Import a profile for sshd that allows incoming SSH (see above). |
 | `portmaster_ssh_rules` | `["+ LAN", "+ Localhost", "- *"]` | Incoming rules for sshd; first match wins. |
 | `portmaster_managed_dir` | `/etc/portmaster/ansible` | Host directory for the profile files the role imports. |
@@ -53,11 +53,24 @@ See [example-playbook.yml](../../example-playbook.yml).
 | `portmaster_max_intel_age` | `336h` | Passed as `--max-intel-age`. |
 | `portmaster_backup` | `false` | Back up settings and app profiles (`tasks/backup.yml`) before applying changes. |
 | `portmaster_backup_dir` | `{{ playbook_dir }}/portmaster-backups` | Controller directory for backups. |
+| `portmaster_manage_server` | `""` | Enroll at this management server (`https://host:8443`) when the host is not enrolled; empty = off. |
+| `portmaster_manage_token` | `""` | Enrollment token from `portmanagster-server token create` (`--uses N` for a group of hosts); keep it in Ansible Vault. |
+| `portmaster_manage_server_fp` / `_policy_key_fp` | `""` | The two fingerprints printed with the token. |
+| `portmaster_manage_offline_key_fp` | `""` | Only with offline signing on the server. |
+| `portmaster_manage_fail_on_other_server` | `true` | Fail when the host is enrolled at another server. |
 
 Result fact: `portmaster_status` is the parsed JSON of `portmaster-core status`
 (`version`, `ready`, `interception`, `filtering`, `intelAgeHours`, `problems`, ...).
+With `portmaster_manage_server`, `portmaster_manage_status` is the parsed JSON of
+`portmaster-core manage status` (`enrolled`, `server`, `group`, `appliedVersion`, ...).
 
 ## Behaviour
+
+- **Enrollment** (with `portmaster_manage_server`) runs after settings and profiles: when
+  `manage status` says `enrolled: false`, the role runs `manage enroll` with the token in the
+  environment (`PORTMASTER_ENROLL_TOKEN`, not in the process list) and `no_log`; an enrolled host
+  is left alone (a second run reports no change). Settings the server policy locks cannot be set
+  by the role afterwards (`managed by policy`); set them in the group policy instead.
 
 - **Settings** are written as a YAML export to a root-only (0600) temp file that is always
   removed. `settings import --validate` runs first and fails the play on an invalid file.

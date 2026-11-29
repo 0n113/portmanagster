@@ -18,7 +18,9 @@ import (
 const (
 	caValidity     = 10 * 365 * 24 * time.Hour
 	serverValidity = 2 * 365 * 24 * time.Hour
-	clientValidity = 365 * 24 * time.Hour
+	// DefaultClientValidity is the validity of the client certificates;
+	// clients renew them when a third of it is left.
+	DefaultClientValidity = 365 * 24 * time.Hour
 	// Certificates are valid from a few minutes in the past, for clients
 	// with a slightly wrong clock.
 	clockSkew = 5 * time.Minute
@@ -116,8 +118,12 @@ func (ca *CA) IssueServer(hosts []string, now time.Time) (certDER []byte, key *e
 }
 
 // IssueClient checks the PEM encoded CSR and creates a client certificate
-// for the computer ID. The subject of the CSR is ignored.
-func (ca *CA) IssueClient(csrPEM, computerID string, now time.Time) ([]byte, error) {
+// for the computer ID, valid for the given time (0: the default). The
+// subject of the CSR is ignored.
+func (ca *CA) IssueClient(csrPEM, computerID string, now time.Time, validity time.Duration) ([]byte, error) {
+	if validity <= 0 {
+		validity = DefaultClientValidity
+	}
 	block, _ := pem.Decode([]byte(csrPEM))
 	if block == nil || block.Type != "CERTIFICATE REQUEST" {
 		return nil, fmt.Errorf("%w: no PEM certificate request", errBadCSR)
@@ -138,7 +144,7 @@ func (ca *CA) IssueClient(csrPEM, computerID string, now time.Time) ([]byte, err
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: computerID},
 		NotBefore:    now.Add(-clockSkew),
-		NotAfter:     now.Add(clientValidity),
+		NotAfter:     now.Add(validity),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}

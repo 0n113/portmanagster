@@ -14,11 +14,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/safing/jess"
+
 	"github.com/safing/portmaster/base/api"
 	"github.com/safing/portmaster/base/info"
 	"github.com/safing/portmaster/base/log"
 	"github.com/safing/portmaster/mgmt/policy"
 	"github.com/safing/portmaster/service/mgr"
+	"github.com/safing/portmaster/service/netquery"
 )
 
 // PullInterval is the time between two policy pulls.
@@ -27,6 +30,8 @@ const PullInterval = 5 * time.Minute
 var (
 	errOnlyOne     = errors.New("only one instance allowed")
 	errNotEnrolled = errors.New("this computer is not enrolled")
+	// errPolicyTooLarge is returned for a policy file over maxPolicySize.
+	errPolicyTooLarge = errors.New("policy file too large")
 )
 
 // Managed is the management client module.
@@ -37,6 +42,18 @@ type Managed struct {
 	applier  applier
 	// coreStatus returns the core/status data for the reports; nil in tests.
 	coreStatus func() any
+	// blocked returns the blocked connections for the block summary; nil
+	// in tests.
+	blocked blockSource
+	// apps returns the apps with allowed connections, sent with the block
+	// summary; nil in tests.
+	apps appSource
+	// blocksUntil is the end of the last block summary the server got.
+	blocksUntil time.Time
+	// contacts returns the connections of the backup agents; nil in tests.
+	contacts contactSource
+	// backupsUntil is the end of the last backup state the server got.
+	backupsUntil time.Time
 
 	// lock serializes enroll, leave and pulls.
 	lock   sync.Mutex
@@ -58,12 +75,33 @@ type Status struct {
 	LastSuccess    time.Time `json:"lastSuccess,omitzero"`
 	LastError      string    `json:"lastError,omitempty"`
 	LastReport     time.Time `json:"lastReport,omitzero"`
+	// LastImport is the time of the last policy applied from a file
+	// (manage import), for networks without a connection to the server.
+	LastImport time.Time `json:"lastImport,omitzero"`
 	// LastReportError is the error of the last report, empty if it was sent.
 	LastReportError string `json:"lastReportError,omitempty"`
-	// LastCorrected lists the settings set again at the last apply because
-	// they were changed locally (drift); empty when a new policy version
-	// was applied.
-	LastCorrected []string `json:"lastCorrected,omitempty"`
+	// Overridden lists the policy defaults (unlocked settings) a local
+	// admin set to another value.
+	Overridden []string `json:"overridden,omitempty"`
+	// Refused lists the policy settings that are not in force (invalid
+	// value or unknown setting).
+	Refused []string `json:"refused,omitempty"`
+	// BlockSummary is set when the policy asks for a summary of the
+	// blocked connections in the reports; the app shows a notice.
+	BlockSummary bool `json:"blockSummary,omitempty"`
+	// BackupApps are the backup agents whose last connection is reported.
+	BackupApps []string `json:"backupApps,omitempty"`
+	// OfflineKeyFP is the fingerprint of the pinned offline key; the
+	// computer applies only policies signed with it.
+	OfflineKeyFP string `json:"offlineKeyFp,omitempty"`
+	// PolicyKeyFP is the fingerprint of the pinned policy key of the
+	// server; NextPolicyKeyFP the one of the next key while the server
+	// rotates it.
+	PolicyKeyFP     string `json:"policyKeyFp,omitempty"`
+	NextPolicyKeyFP string `json:"nextPolicyKeyFp,omitempty"`
+	// CertExpires is the end of the validity of the client certificate; it
+	// is renewed when a third of its validity is left.
+	CertExpires time.Time `json:"certExpires,omitzero"`
 }
 
 type instance interface {
@@ -71,6 +109,15 @@ type instance interface {
 	// CoreStatus returns the health of the Portmaster (core/status) for
 	// the reports.
 	CoreStatus() any
+	// BlockedConnections returns the blocked connections that started in
+	// [since, until), for the block summary.
+	BlockedConnections(ctx context.Context, since, until time.Time, limit int) ([]netquery.BlockedConn, error)
+	// ConnectedApps returns the apps with allowed connections that started
+	// in [since, until), for the app list sent with the block summary.
+	ConnectedApps(ctx context.Context, since, until time.Time, limit int) ([]netquery.ConnectedApp, error)
+	// AppContacts returns the last allowed connections of the apps, for
+	// the backup state.
+	AppContacts(ctx context.Context, apps []string, since, until time.Time, limit int) ([]netquery.AppContact, error)
 }
 
 var shimLoaded atomic.Bool
@@ -87,10 +134,22 @@ func New(instance instance) (*Managed, error) {
 		applier:  coreApplier{},
 
 		coreStatus: instance.CoreStatus,
+		blocked:    instance.BlockedConnections,
+		apps:       instance.ConnectedApps,
+		contacts:   instance.AppContacts,
 	}
 	err := m.registerAPI()
 	if err != nil {
 		return nil, err
+	}
+	// Set the policy layer before the other modules start, so that no
+	// worker ever sees the values without the policy. The profiles are
+	// imported in Start, when the database is available.
+	if m.dir.enrolled() {
+		err = m.applyStored(false)
+		if err != nil {
+			log.Warningf("managed: failed to apply the stored policy: %s", err)
+		}
 	}
 	return m, nil
 }
@@ -108,7 +167,7 @@ func (m *Managed) Start() error {
 	}
 	// Apply the last policy first, so the computer is configured even when
 	// the server cannot be reached.
-	err := m.applyStored()
+	err := m.applyStored(true)
 	if err != nil {
 		log.Warningf("managed: failed to apply the stored policy: %s", err)
 	}
@@ -125,6 +184,23 @@ func (m *Managed) Stop() error {
 	return nil
 }
 
+// offlineKeyFP returns the fingerprint of an offline key in jess text
+// format, or "" if there is none or it cannot be read.
+func keyFP(text string) string {
+	if text == "" {
+		return ""
+	}
+	key, err := jess.RecipientFromTextFormat(text)
+	if err != nil {
+		return ""
+	}
+	fp, err := policy.KeyFingerprint(key)
+	if err != nil {
+		return ""
+	}
+	return fp
+}
+
 // Status returns the current status.
 func (m *Managed) Status() Status {
 	m.statusLock.Lock()
@@ -134,6 +210,11 @@ func (m *Managed) Status() Status {
 	st, err := m.dir.loadState()
 	if err == nil {
 		s.Server, s.ComputerID, s.AppliedVersion = st.Server, st.ComputerID, st.AppliedVersion
+		s.OfflineKeyFP = keyFP(st.OfflineKey)
+		s.PolicyKeyFP, s.NextPolicyKeyFP = keyFP(st.PolicyKey), keyFP(st.NextPolicyKey)
+		if cert, err := m.dir.clientCert(); err == nil { //nolint:noinlineerr // Optional field.
+			s.CertExpires = cert.NotAfter.UTC()
+		}
 	}
 	return s
 }
@@ -148,25 +229,73 @@ func (m *Managed) Enroll(ctx context.Context, r *EnrollRequest) (Status, error) 
 	}
 	log.Infof("managed: enrolled at %s", r.Server)
 	err = m.pull(ctx)
+	if errors.Is(err, errNoPolicyYet) {
+		// The enrollment worked; the policy comes with a later pull. The
+		// status keeps the error.
+		log.Infof("managed: %s", err)
+		err = nil
+	}
 	if m.puller != nil {
 		m.puller.Repeat(PullInterval)
 	}
 	return m.Status(), err
 }
 
-// Leave removes the enrollment. The applied settings stay as they are.
+// Import verifies and applies a signed policy from a file, for computers
+// without a connection to the server: the policy the server exports with
+// "computer export-policy". It is checked like a pulled policy (signature
+// of the pinned key, this computer, not older than the applied one).
+func (m *Managed) Import(data []byte) (Status, error) {
+	if len(data) > maxPolicySize {
+		return m.Status(), errPolicyTooLarge
+	}
+	m.lock.Lock()
+	defer m.lock.Unlock()
+	if !m.dir.enrolled() {
+		return m.Status(), errNotEnrolled
+	}
+	st, err := m.dir.loadState()
+	if err != nil {
+		return m.Status(), err
+	}
+	err = m.verifyAndApply(st, data, true, true)
+	if err != nil {
+		log.Warningf("managed: policy import failed: %s", err)
+		return m.Status(), err
+	}
+	m.statusLock.Lock()
+	m.status.LastImport = time.Now()
+	m.statusLock.Unlock()
+	log.Infof("managed: imported policy %d from a file", st.AppliedVersion)
+	return m.Status(), nil
+}
+
+// Leave removes the enrollment. The values of the last applied policy stay
+// as user settings, which the user may change from then on.
 func (m *Managed) Leave() error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
 	if !m.dir.enrolled() {
 		return errNotEnrolled
 	}
-	err := m.dir.remove()
+	p, err := m.storedPolicy()
+	if err != nil {
+		// Leaving must work even if the stored policy is broken.
+		log.Warningf("managed: stored policy not kept: %s", err)
+		p = nil
+	}
+	err = leavePolicy(m.applier, p)
+	if err != nil {
+		return fmt.Errorf("keep the policy values: %w", err)
+	}
+	err = m.dir.remove()
 	if err != nil {
 		return err
 	}
 	m.statusLock.Lock()
 	m.status = Status{}
+	m.blocksUntil = time.Time{}
+	m.backupsUntil = time.Time{}
 	m.statusLock.Unlock()
 	log.Info("managed: left the management server")
 	return nil
@@ -203,6 +332,10 @@ func (m *Managed) pull(ctx context.Context) error {
 	if err != nil {
 		log.Warningf("managed: policy pull failed: %s", err)
 	}
+	if err == nil || errors.Is(err, errNoPolicyYet) {
+		// The server is reachable with the current certificate.
+		m.renewIfDue(ctx)
+	}
 	m.reportLocked(ctx)
 	return err
 }
@@ -220,9 +353,15 @@ func (m *Managed) reportLocked(ctx context.Context) {
 		Time:           time.Now().UTC().Truncate(time.Second),
 		AppliedVersion: st.AppliedVersion,
 		CoreVersion:    info.Version(),
-		Drift:          m.status.LastCorrected,
+		Overridden:     m.status.Overridden,
+		Refused:        m.status.Refused,
 		Error:          m.status.LastError,
+
+		PolicyKeyFP:     keyFP(st.PolicyKey),
+		NextPolicyKeyFP: keyFP(st.NextPolicyKey),
 	}
+	withBlocks := m.status.BlockSummary
+	backupApps := m.status.BackupApps
 	m.statusLock.Unlock()
 	if m.coreStatus != nil {
 		data, err := json.Marshal(m.coreStatus())
@@ -230,6 +369,26 @@ func (m *Managed) reportLocked(ctx context.Context) {
 			r.Status = data
 		}
 	}
+	if withBlocks && m.blocked != nil {
+		since := blockWindowStart(m.blocksUntil, r.Time)
+		conns, err := m.blocked(ctx, since, r.Time, maxBlockedRows)
+		if err != nil {
+			log.Warningf("managed: block summary: %s", err)
+		} else {
+			r.Blocks, r.BlocksSince = summarizeBlocks(conns), since
+		}
+		if m.apps != nil {
+			apps, err := m.apps(ctx, since, r.Time, maxBlockedRows)
+			if err != nil {
+				log.Warningf("managed: app list: %s", err)
+			} else {
+				r.Apps = summarizeApps(apps)
+			}
+		}
+	}
+
+	var backupsOK bool
+	r.Backups, backupsOK = m.backupState(ctx, backupApps, r.Time)
 
 	err = sendReport(ctx, m.dir, st, r)
 	m.statusLock.Lock()
@@ -241,6 +400,12 @@ func (m *Managed) reportLocked(ctx context.Context) {
 	}
 	m.status.LastReport = r.Time
 	m.status.LastReportError = ""
+	if !r.BlocksSince.IsZero() {
+		m.blocksUntil = r.Time
+	}
+	if backupsOK {
+		m.backupsUntil = r.Time
+	}
 }
 
 func (m *Managed) pullLocked(ctx context.Context) error {
@@ -252,11 +417,12 @@ func (m *Managed) pullLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return m.verifyAndApply(st, data, true)
+	return m.verifyAndApply(st, data, true, true)
 }
 
-// applyStored applies the stored policy again.
-func (m *Managed) applyStored() error {
+// applyStored applies the stored policy again; the profiles only if
+// withProfiles is set.
+func (m *Managed) applyStored(withProfiles bool) error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
 	st, err := m.dir.loadState()
@@ -270,18 +436,60 @@ func (m *Managed) applyStored() error {
 	if err != nil {
 		return err
 	}
-	// Force the profiles to be imported again: they may have been changed
-	// while the Portmaster was not running.
-	st.AppliedProfilesHash = ""
-	return m.verifyAndApply(st, data, false)
+	if withProfiles {
+		// Force the profiles to be imported again: they may have been
+		// changed while the Portmaster was not running.
+		st.AppliedProfilesHash = ""
+	}
+	return m.verifyAndApply(st, data, false, withProfiles)
 }
 
-func (m *Managed) verifyAndApply(st *State, data []byte, store bool) error {
-	pk, err := m.dir.policyKey(st)
+// storedPolicy returns the verified stored policy, or nil if there is none.
+func (m *Managed) storedPolicy() (*policy.Policy, error) {
+	st, err := m.dir.loadState()
 	if err != nil {
-		return fmt.Errorf("pinned policy key: %w", err)
+		return nil, err
 	}
-	p, err := policy.Verify(data, pk, st.ComputerID)
+	data, err := os.ReadFile(m.dir.path(filePolicy))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil //nolint:nilnil // No policy is not an error.
+	}
+	if err != nil {
+		return nil, err
+	}
+	p, _, err := verifyPinned(st, data)
+	if err != nil {
+		return nil, err
+	}
+	p, _, err = policy.Open(p, st.Pins)
+	return p, err
+}
+
+// verifyPinned verifies a policy with the pinned policy key or, while the
+// server rotates its key, with the next one; promoted tells that the next
+// key signed it.
+func verifyPinned(st *State, data []byte) (p *policy.Policy, promoted bool, err error) {
+	pk, err := jess.RecipientFromTextFormat(st.PolicyKey)
+	if err != nil {
+		return nil, false, fmt.Errorf("pinned policy key: %w", err)
+	}
+	p, err = policy.Verify(data, pk, st.ComputerID)
+	if err == nil || st.NextPolicyKey == "" {
+		return p, false, err
+	}
+	next, nextErr := jess.RecipientFromTextFormat(st.NextPolicyKey)
+	if nextErr != nil {
+		return nil, false, err
+	}
+	p, nextErr = policy.Verify(data, next, st.ComputerID)
+	if nextErr != nil {
+		return nil, false, err
+	}
+	return p, true, nil
+}
+
+func (m *Managed) verifyAndApply(st *State, data []byte, store, withProfiles bool) error {
+	p, promoted, err := verifyPinned(st, data)
 	if err != nil {
 		return fmt.Errorf("policy refused: %w", err)
 	}
@@ -289,13 +497,24 @@ func (m *Managed) verifyAndApply(st *State, data []byte, store bool) error {
 	if err != nil {
 		return fmt.Errorf("policy refused: %w", err)
 	}
+	// With offline signing the content comes from the group policy signed
+	// with the offline key; the server cannot change it.
+	p, pins, err := policy.Open(p, st.Pins)
+	if err != nil {
+		return fmt.Errorf("policy refused: %w", err)
+	}
 
-	res, hash, err := applyPolicy(m.applier, p, st.AppliedProfilesHash)
+	res, hash, err := applyPolicy(m.applier, p, st.AppliedProfilesHash, withProfiles)
 	if err != nil {
 		return fmt.Errorf("apply policy %d: %w", p.Version, err)
 	}
-	if len(res.Corrected) > 0 || res.Profiles > 0 {
-		log.Infof("managed: applied policy %d: %d settings set, %d profiles imported", p.Version, len(res.Corrected), res.Profiles)
+	if p.Version != st.AppliedVersion || res.Profiles > 0 {
+		log.Infof("managed: applied policy %d: %d settings (%d locked), %d profiles imported", p.Version, len(p.Settings), len(p.Locked), res.Profiles)
+	}
+	// Early at boot not all settings are registered yet; they are checked
+	// again by the full apply in Start.
+	if len(res.Refused) > 0 && withProfiles {
+		log.Warningf("managed: policy %d: not in force: %v", p.Version, res.Refused)
 	}
 
 	if store {
@@ -304,9 +523,29 @@ func (m *Managed) verifyAndApply(st *State, data []byte, store bool) error {
 			return err
 		}
 	}
-	previous := st.AppliedVersion
 	st.AppliedVersion = p.Version
-	st.AppliedProfilesHash = hash
+	switch {
+	case pins.OfflineKey == st.OfflineKey:
+	case st.OfflineKey == "":
+		log.Infof("managed: pinned the offline key %s", keyFP(pins.OfflineKey))
+	case pins.OfflineKey == "":
+		log.Infof("managed: offline signing turned off with a statement of the offline key %s", keyFP(st.OfflineKey))
+	default:
+		log.Infof("managed: the offline key was rotated, now pinned: %s", keyFP(pins.OfflineKey))
+	}
+	st.Pins = pins
+	if promoted {
+		log.Infof("managed: the server rotated its policy key, now pinned: %s", keyFP(st.NextPolicyKey))
+		st.PolicyKey = st.NextPolicyKey
+	}
+	// The next key comes from a policy signed with a pinned key.
+	st.NextPolicyKey = p.NextPolicyKey
+	if st.NextPolicyKey == st.PolicyKey {
+		st.NextPolicyKey = ""
+	}
+	if withProfiles {
+		st.AppliedProfilesHash = hash
+	}
 	err = m.dir.saveState(st)
 	if err != nil {
 		return err
@@ -314,13 +553,10 @@ func (m *Managed) verifyAndApply(st *State, data []byte, store bool) error {
 
 	m.statusLock.Lock()
 	m.status.Group = p.Group
-	// Drift is a local change of an applied policy. Settings set because
-	// a new policy version arrived are not drift.
-	if p.Version == previous {
-		m.status.LastCorrected = res.Corrected
-	} else {
-		m.status.LastCorrected = nil
-	}
+	m.status.Overridden = res.Overridden
+	m.status.Refused = res.Refused
+	m.status.BlockSummary = p.BlockSummary
+	m.status.BackupApps = p.BackupApps
 	m.statusLock.Unlock()
 	return nil
 }
@@ -369,6 +605,18 @@ func (m *Managed) registerAPI() error {
 				return nil, err
 			}
 			return m.Status(), nil
+		},
+	})
+	if err != nil {
+		return err
+	}
+	err = api.RegisterEndpoint(api.Endpoint{
+		Name:        "Import Policy",
+		Description: "Verifies and applies a signed policy from a file (exported on the server with computer export-policy).",
+		Path:        "managed/import",
+		Write:       api.PermitAdmin,
+		StructFunc: func(ar *api.Request) (any, error) {
+			return m.Import(ar.InputData)
 		},
 	})
 	if err != nil {

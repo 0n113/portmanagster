@@ -1,0 +1,119 @@
+{{define "content"}}
+{{with .Data}}
+<p class="crumbs"><a href="/computers">Computers</a> /</p>
+<h1>{{or .Hostname .ID}} <span class="badge {{.State}}">{{.State}}</span></h1>
+{{if .Attention}}<div class="msg warn-box"><strong>Needs attention:</strong> {{range $i, $a := .Attention}}{{if $i}}; {{end}}{{$a}}{{end}}</div>{{end}}
+<dl class="facts">
+  <dt>ID</dt><dd><code>{{.ID}}</code></dd>
+  <dt>Group</dt><dd><a href="/groups/{{.Group | pathEscape}}">{{.Group}}</a></dd>
+  <dt>OS</dt><dd>{{.OS}}</dd>
+  <dt>Portmaster</dt><dd>{{.CoreVersion}}</dd>
+  <dt>Enrolled</dt><dd>{{datetime .Enrolled}}</dd>
+  <dt>Last seen</dt><dd>{{datetime .LastSeen}} ({{ago $.Now .LastSeen}})</dd>
+  <dt>Last report</dt><dd>{{datetime .LastReport}}</dd>
+  <dt>Policy</dt><dd>{{if .AppliedVersion}}v{{.AppliedVersion}} {{end}}<span class="badge {{.Policy}}">{{.Policy}}</span></dd>
+  <dt>Certificate</dt><dd><code class="wrap">{{.CertFP}}</code></dd>
+</dl>
+
+{{if .SameHost}}
+<h2>Same host name</h2>
+<p>Other active entries have the host name {{.Hostname}}, e.g. from an enrollment before a reinstall. An entry that no longer reports can be replaced by this one: it is revoked, and can be removed later.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Computer</th><th>Group</th><th>Enrolled</th><th>Last seen</th>{{if $.CanWrite}}<th></th>{{end}}</tr></thead>
+  <tbody>
+  {{$this := .}}
+  {{range .SameHost}}
+  <tr>
+    <td><a href="/computers/{{.ID | pathEscape}}"><code>{{.ID}}</code></a></td>
+    <td>{{.Group}}</td>
+    <td>{{datetime .Enrolled}}</td>
+    <td>{{ago $.Now .LastSeen}}</td>
+    {{if $.CanWrite}}<td>{{if .Enrolled.Before $this.Enrolled}}
+      <form method="post" action="/computers/{{.ID | pathEscape}}/replace" data-confirm="Revoke {{.ID}} and keep this computer?">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="by" value="{{$this.ID}}">
+        <button type="submit" class="link danger-link">Replace by this computer</button>
+      </form>{{end}}</td>{{end}}
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{end}}
+
+{{if and $.CanWrite .Revoked}}
+<div class="actions">
+  <form method="post" action="/computers/{{.ID | pathEscape}}/remove" data-confirm="Remove {{or .Hostname .ID}} with its alerts, block summaries and backup state? The audit log keeps its entries.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" class="danger">Remove computer</button>
+  </form>
+</div>
+{{end}}
+
+{{if and $.CanWrite (not .Revoked)}}
+<div class="actions">
+  {{if .OtherGroups}}
+  <form class="filters" method="post" action="/computers/{{.ID | pathEscape}}/move">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <label>Move to group
+      <select name="group">{{range .OtherGroups}}<option value="{{.}}">{{.}}</option>{{end}}</select>
+    </label>
+    <button type="submit">Move</button>
+  </form>
+  {{end}}
+  <form method="post" action="/computers/{{.ID | pathEscape}}/revoke" data-confirm="Revoke {{or .Hostname .ID}}? The server rejects its certificate from then on; to manage it again it must enroll anew.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" class="danger">Revoke computer</button>
+  </form>
+</div>
+{{end}}
+
+{{with .Report}}
+{{if .Error}}<h2>Policy error</h2><p class="msg error">{{.Error}}</p>{{end}}
+<h2>Policy defaults changed locally</h2>
+{{if .Overridden}}<ul class="keys">{{range .Overridden}}<li><code>{{.}}</code></li>{{end}}</ul>
+{{else}}<p class="empty">None.</p>{{end}}
+<h2>Policy settings refused</h2>
+{{if .Refused}}<ul class="keys">{{range .Refused}}<li><code>{{.}}</code></li>{{end}}</ul>
+{{else}}<p class="empty">None.</p>{{end}}
+{{end}}
+
+<h2>Portmaster status</h2>
+{{with .Status}}
+<dl class="facts">
+  <dt>Ready</dt><dd>{{if .Ready}}yes{{else}}<strong>no</strong>{{end}}</dd>
+  <dt>Interception</dt><dd>{{if .Interception}}on{{else}}<strong>off</strong>{{end}}</dd>
+</dl>
+{{if .Problems}}
+<ul class="problems">{{range .Problems}}<li><strong>{{.Type}}</strong>{{if .Message}}: {{.Message}}{{end}}</li>{{end}}</ul>
+{{end}}
+{{else}}
+<p class="empty">No status reported yet.</p>
+{{end}}
+{{with .Report}}{{if .Status}}
+<details><summary>Full status as reported</summary><pre>{{prettyJSON .Status}}</pre></details>
+{{end}}{{end}}
+
+<h2>Open alerts</h2>
+{{if .Alerts}}
+{{template "alerttable" (alertTable $ .Alerts (printf "/computers/%s" (.ID | pathEscape)))}}
+<p class="hint"><a href="/alerts?computer={{.ID | urlquery}}&amp;state=all">All alerts of this computer</a></p>
+{{else}}
+<p class="empty">No open alerts. <a href="/alerts?computer={{.ID | urlquery}}&amp;state=all">All alerts of this computer</a></p>
+{{end}}
+
+{{with .Backup}}
+<h2>Backup</h2>
+{{template "backuptable" (backupList .)}}
+{{end}}
+
+<h2>Recent blocks</h2>
+{{if .Blocks}}
+{{template "blocktable" .Blocks}}
+<p class="hint">The largest of the last 24 hours. <a href="/blocks?computer={{.ID | urlquery}}">All blocks of this computer</a></p>
+{{else if .BlockSummary}}
+<p class="empty">No blocked connections in the last 24 hours.</p>
+{{else}}
+<p class="empty">The group of this computer has no block summary.</p>
+{{end}}
+{{end}}
+{{end}}

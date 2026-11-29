@@ -1,0 +1,16 @@
+[Unit]
+Description=Send Portmaster connections to a syslog server
+Documentation=file:///usr/share/doc/portmaster/siem/README.md
+After=portmaster.service network-online.target
+Wants=portmaster.service network-online.target
+ConditionPathExists=/etc/default/portmaster-connections-syslog
+
+[Service]
+Type=oneshot
+# PORTMASTER_SYSLOG is the syslog server, PORTMASTER_SYSLOG_ARGS more options
+# (e.g. --blocked or --syslog-ca); see default/portmaster-connections-syslog.
+EnvironmentFile=/etc/default/portmaster-connections-syslog
+# The cursor makes every run send only new connections; a connection that
+# could not be sent is sent again by the next run (not over UDP).
+ExecStart=/usr/lib/portmaster/portmaster-core connections --cursor /var/lib/portmaster/connections-syslog.cursor --syslog ${PORTMASTER_SYSLOG} $PORTMASTER_SYSLOG_ARGS
+UMask=0077

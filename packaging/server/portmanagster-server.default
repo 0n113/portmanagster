@@ -1,0 +1,8 @@
+# Arguments of "portmanagster-server serve" for the systemd service; see
+# "portmanagster-server serve --help" and docs/management-server.md.
+#
+# The admin UI listens on localhost only; reach it through an SSH tunnel:
+#   ssh -L 8444:localhost:8444 <server>
+# Add --client-url https://<server>:8443 for the enroll commands the admin UI
+# shows, and e.g. --alert-webhook URL or --alert-syslog tls://<siem>:6514.
+PORTMANAGSTER_ARGS="--listen :8443 --admin-listen 127.0.0.1:8444"

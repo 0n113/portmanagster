@@ -9,7 +9,9 @@
 
 - name: Expose the status as portmaster_status
   ansible.builtin.set_fact:
-    portmaster_status: "{{ _portmaster_status_raw.stdout | from_json if _portmaster_status_raw.rc == 0 and _portmaster_status_raw.stdout | length > 0 else {} }}"
+    portmaster_status: >-
+      {{ _portmaster_status_raw.stdout | from_json
+         if _portmaster_status_raw.rc == 0 and _portmaster_status_raw.stdout | length > 0 else {} }}
 
 - name: Run the status check
   ansible.builtin.command:

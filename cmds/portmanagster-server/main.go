@@ -10,10 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -21,8 +19,9 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
+	"github.com/safing/portmaster/mgmt/adminui"
+	"github.com/safing/portmaster/mgmt/policy"
 	"github.com/safing/portmaster/mgmt/server"
 )
 
@@ -33,14 +32,15 @@ var (
 	listenAddr string
 	tokenGroup string
 	tokenValid time.Duration
+	tokenUses  int
 	lockKeys   []string
 	lockAll    bool
 	serverURL  string
 	clearProfs bool
+	clearRules bool
 
-	errNoConfig     = errors.New("the file has no config section")
-	errNoProfile    = errors.New("the file is not a profile export (type: profile, name)")
 	errProfileFiles = errors.New("give profile files or --clear")
+	errRulesFile    = errors.New("give a rules file or --clear")
 )
 
 var rootCmd = &cobra.Command{
@@ -75,10 +75,56 @@ var serveCmd = &cobra.Command{
 			return err
 		}
 		defer func() { _ = s.Store.Close() }()
+		s.ClientValidity = clientValidity
+		s.Store.CertAlert = server.CertAlertFor(clientValidity)
+		warnCertExpiry(dataDir, logger)
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		go pruneBlocks(ctx, s.Store, blockRetention, logger)
+		go flushBlockSums(ctx, s.Store, logger)
+		err = setupAlerts(ctx, s, logger)
+		if err != nil {
+			return err
+		}
 		logger.Info("serving", "listen", listenAddr, "dir", dataDir)
-		return s.Serve(ctx, listenAddr)
+		listeners := []func(context.Context) error{func(ctx context.Context) error { return s.Serve(ctx, listenAddr) }}
+		if metricsListen != "" {
+			listeners = append(listeners, func(ctx context.Context) error {
+				logger.Info("serving metrics", "listen", metricsListen)
+				return s.ServeMetrics(ctx, metricsListen)
+			})
+		}
+		if adminListen != "" {
+			certFP, keyFP, err := s.Fingerprints()
+			if err != nil {
+				return err
+			}
+			ui, err := adminui.New(adminui.Config{
+				Store: s.Store, URL: adminURL, Logger: logger.With("part", "admin-ui"),
+				ClientURL: clientURL, ServerFP: certFP, PolicyKeyFP: keyFP, DataDir: dataDir,
+				CurrentPolicyKeyFP: s.PolicyKeyFP, CurrentServerFP: s.ServerFP,
+			})
+			if err != nil {
+				return err
+			}
+			listeners = append(listeners, func(ctx context.Context) error {
+				logger.Info("serving admin UI", "listen", adminListen, "url", adminURL)
+				return ui.Serve(ctx, adminListen, adminCert, adminKey)
+			})
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		errCh := make(chan error, len(listeners))
+		for _, serve := range listeners {
+			go func() { errCh <- serve(ctx) }()
+		}
+		// The first listener that stops ends all.
+		errs := []error{<-errCh}
+		cancel()
+		for range len(listeners) - 1 {
+			errs = append(errs, <-errCh)
+		}
+		return errors.Join(errs...)
 	},
 }
 
@@ -98,7 +144,7 @@ var groupCreateCmd = &cobra.Command{
 	Short: "Create an empty group",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
-		return withStore(func(s *server.Store) error {
+		return audited("group.create", args[0], "", func(s *server.Store) error {
 			return s.CreateGroup(args[0], time.Now())
 		})
 	},
@@ -115,13 +161,10 @@ var groupSetCmd = &cobra.Command{
 		}
 		locked := lockKeys
 		if lockAll {
-			locked = make([]string, 0, len(settings))
-			for k := range settings {
-				locked = append(locked, k)
-			}
-			sort.Strings(locked)
+			locked = server.SortedKeys(settings)
 		}
-		return withStore(func(s *server.Store) error {
+		detail := fmt.Sprintf("%d settings, %d locked", len(settings), len(locked))
+		return audited("group.set", args[0], detail, func(s *server.Store) error {
 			return s.SetGroupPolicy(args[0], settings, locked, time.Now())
 		})
 	},
@@ -143,14 +186,52 @@ var groupProfilesCmd = &cobra.Command{
 			}
 			profiles = append(profiles, p)
 		}
-		return withStore(func(s *server.Store) error {
+		detail := fmt.Sprintf("%d profiles", len(profiles))
+		return audited("group.profiles", args[0], detail, func(s *server.Store) error {
 			return s.SetGroupProfiles(args[0], profiles, time.Now())
 		})
 	},
 }
 
+var groupRulesCmd = &cobra.Command{
+	Use:   "rules NAME [RULES-FILE]",
+	Short: "Set the endpoint rules of a group (YAML or JSON with endpoints and serviceEndpoints); they come before all app and global rules",
+	Args:  cobra.RangeArgs(1, 2),
+	RunE: func(_ *cobra.Command, args []string) error {
+		var rules *policy.Rules
+		switch {
+		case len(args) == 2:
+			var err error
+			rules, err = readRulesFile(args[1])
+			if err != nil {
+				return err
+			}
+		case !clearRules:
+			return errRulesFile
+		}
+		detail := "cleared"
+		if rules != nil {
+			detail = fmt.Sprintf("%d endpoint rules, %d service rules", len(rules.Endpoints), len(rules.ServiceEndpoints))
+		}
+		return audited("group.rules", args[0], detail, func(s *server.Store) error {
+			return s.SetGroupRules(args[0], rules, time.Now())
+		})
+	},
+}
+
+var groupDeleteCmd = &cobra.Command{
+	Use:   "delete NAME",
+	Short: "Delete a group without computers, with its unused tokens",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(_ *cobra.Command, args []string) error {
+		return audited("group.delete", args[0], "", func(s *server.Store) error {
+			return s.DeleteGroup(args[0])
+		})
+	},
+}
+
 var groupListCmd = &cobra.Command{
-	Use:   "list",
+	Use:   useList,
 	Short: "List the groups with their settings as JSON",
 	Args:  cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
@@ -168,13 +249,17 @@ var tokenCmd = &cobra.Command{Use: "token", Short: "Manage enrollment tokens"}
 
 var tokenCreateCmd = &cobra.Command{
 	Use:   "create",
-	Short: "Create a one-time enrollment token for a group and print the enroll command",
+	Short: "Create an enrollment token for a group (one use, or --uses N) and print the enroll command",
 	Args:  cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
 		var token string
-		err := withStore(func(s *server.Store) error {
+		detail := "valid " + tokenValid.String()
+		if tokenUses != 1 {
+			detail += fmt.Sprintf(", %d uses", tokenUses)
+		}
+		err := audited("token.create", tokenGroup, detail, func(s *server.Store) error {
 			var err error
-			token, err = s.CreateToken(tokenGroup, tokenValid, time.Now())
+			token, err = s.CreateTokenUses(tokenGroup, tokenValid, tokenUses, time.Now())
 			return err
 		})
 		if err != nil {
@@ -189,17 +274,81 @@ var tokenCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(os.Stdout, "token (valid %s, one use): %s\n\nOn the client, as root:\n", tokenValid, token)
-		_, _ = fmt.Fprintf(os.Stdout, "  portmaster-core manage enroll --server %s --token %s \\\n    --server-fp %s \\\n    --policy-key-fp %s\n",
+		uses := "one use"
+		if tokenUses != 1 {
+			uses = fmt.Sprintf("%d uses", tokenUses)
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "token (valid %s, %s): %s\n\nOn the client, as root:\n", tokenValid, uses, token)
+		_, _ = fmt.Fprintf(os.Stdout, "  portmaster-core manage enroll --server %s --token %s \\\n    --server-fp %s \\\n    --policy-key-fp %s",
 			serverURL, token, certFP, keyFP)
+		offline, err := srv.OfflineKey()
+		if err != nil {
+			return err
+		}
+		if offline != "" {
+			_, offlineFP, err := server.ParseOfflineKey(offline)
+			if err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(os.Stdout, " \\\n    --offline-key-fp %s", offlineFP)
+		}
+		_, _ = fmt.Fprintln(os.Stdout)
 		return nil
 	},
 }
 
-var computerCmd = &cobra.Command{Use: "computer", Short: "List, show and revoke computers"}
+var tokenListCmd = &cobra.Command{
+	Use:   useList,
+	Short: "List the enrollment tokens (ID, group, expiry, uses, state)",
+	Args:  cobra.NoArgs,
+	RunE: func(_ *cobra.Command, _ []string) error {
+		return withStore(func(s *server.Store) error {
+			list, err := s.Tokens()
+			if err != nil {
+				return err
+			}
+			now := time.Now()
+			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tGROUP\tCREATED (UTC)\tEXPIRES (UTC)\tUSES\tSTATE")
+			for _, t := range list {
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", t.ID, t.Group,
+					t.Created.UTC().Format(time.DateTime), t.Expires.UTC().Format(time.DateTime), t.Enrolled, t.Uses, t.Status(now))
+			}
+			return w.Flush()
+		})
+	},
+}
+
+var tokenRevokeCmd = &cobra.Command{
+	Use:   "revoke ID",
+	Short: "Delete an unused enrollment token (ID from token list)",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(_ *cobra.Command, args []string) error {
+		return withStore(func(s *server.Store) error {
+			group, err := s.RevokeToken(args[0])
+			if err != nil {
+				return err
+			}
+			return s.Audit(cliActor, "token.revoke", group, "token "+args[0], time.Now())
+		})
+	},
+}
+
+var computerCmd = &cobra.Command{Use: "computer", Short: "List, show, move, revoke, replace and remove computers"}
+
+var computerMoveCmd = &cobra.Command{
+	Use:   "move ID GROUP",
+	Short: "Move a computer to another group; its next pull brings the new policy",
+	Args:  cobra.ExactArgs(2),
+	RunE: func(_ *cobra.Command, args []string) error {
+		return audited("computer.move", args[0], "to "+args[1], func(s *server.Store) error {
+			return s.MoveComputer(args[0], args[1], time.Now())
+		})
+	},
+}
 
 var computerListCmd = &cobra.Command{
-	Use:   "list",
+	Use:   useList,
 	Short: "List the enrolled computers",
 	Args:  cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
@@ -208,9 +357,19 @@ var computerListCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			seq, err := s.PolicySeq()
+			groups, err := s.Groups()
 			if err != nil {
 				return err
+			}
+			byName := make(map[string]*server.Group, len(groups))
+			for _, g := range groups {
+				byName[g.Name] = g
+			}
+			sameHost := map[string]int{}
+			for _, c := range list {
+				if !c.Revoked {
+					sameHost[c.Hostname]++
+				}
 			}
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "ID\tHOSTNAME\tGROUP\tOS\tVERSION\tLAST SEEN\tPOLICY\tHEALTH\tSTATE")
@@ -220,12 +379,16 @@ var computerListCmd = &cobra.Command{
 					seen = c.LastSeen.Format(time.DateTime) + " UTC"
 				}
 				state := "active"
-				if c.Revoked {
+				switch {
+				case c.Revoked:
 					state = "revoked"
+				case sameHost[c.Hostname] > 1 && c.Hostname != "":
+					// See "computer replace".
+					state = "active, host name twice"
 				}
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 					cell(c.ID), cell(c.Hostname), cell(c.Group), cell(c.OS), cell(c.CoreVersion),
-					seen, policyState(c, seq), health(c), state)
+					seen, policyState(c, byName[c.Group]), server.Health(c), state)
 			}
 			return w.Flush()
 		})
@@ -252,7 +415,7 @@ var computerRevokeCmd = &cobra.Command{
 	Short: "Revoke a computer: the server rejects its certificate from now on",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
-		return withStore(func(s *server.Store) error {
+		return audited("computer.revoke", args[0], "", func(s *server.Store) error {
 			return s.Revoke(args[0])
 		})
 	},
@@ -264,17 +427,21 @@ func init() {
 	initCmd.Flags().StringSliceVar(&initHosts, "host", nil, "DNS name or IP address of the server (repeatable, required)")
 	_ = initCmd.MarkFlagRequired("host")
 	serveCmd.Flags().StringVar(&listenAddr, "listen", ":8443", "listen address")
+	serveCmd.Flags().DurationVar(&clientValidity, "client-cert-validity", server.DefaultClientValidity,
+		"validity of new client certificates; clients renew them when a third is left")
 	groupSetCmd.Flags().StringSliceVar(&lockKeys, "lock", nil, "settings key a local admin must not change (repeatable)")
 	groupSetCmd.Flags().BoolVar(&lockAll, "lock-all", false, "lock all settings of the file")
 	groupProfilesCmd.Flags().BoolVar(&clearProfs, "clear", false, "remove all profiles of the group")
+	groupRulesCmd.Flags().BoolVar(&clearRules, "clear", false, "remove the rules of the group")
 	tokenCreateCmd.Flags().StringVar(&tokenGroup, "group", "", "group of the computer (required)")
 	_ = tokenCreateCmd.MarkFlagRequired("group")
 	tokenCreateCmd.Flags().DurationVar(&tokenValid, "valid", 24*time.Hour, "validity of the token")
+	tokenCreateCmd.Flags().IntVar(&tokenUses, "uses", 1, fmt.Sprintf("number of computers the token may enroll (1 to %d)", server.MaxTokenUses))
 	tokenCreateCmd.Flags().StringVar(&serverURL, "url", "https://<server>:8443", "server URL for the printed enroll command")
 
-	groupCmd.AddCommand(groupCreateCmd, groupSetCmd, groupProfilesCmd, groupListCmd)
-	tokenCmd.AddCommand(tokenCreateCmd)
-	computerCmd.AddCommand(computerListCmd, computerShowCmd, computerRevokeCmd)
+	groupCmd.AddCommand(groupCreateCmd, groupSetCmd, groupProfilesCmd, groupRulesCmd, groupListCmd, groupDeleteCmd)
+	tokenCmd.AddCommand(tokenCreateCmd, tokenListCmd, tokenRevokeCmd)
+	computerCmd.AddCommand(computerListCmd, computerShowCmd, computerMoveCmd, computerRevokeCmd)
 	rootCmd.AddCommand(initCmd, serveCmd, fingerprintsCmd, groupCmd, tokenCmd, computerCmd)
 }
 
@@ -322,35 +489,11 @@ func readSettingsFile(path string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var export struct {
-		Config map[string]any `json:"config" yaml:"config"`
-	}
-	// YAML is a superset of JSON.
-	err = yaml.Unmarshal(data, &export)
+	settings, err := server.ParseSettings(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if export.Config == nil {
-		return nil, fmt.Errorf("%s: %w", path, errNoConfig)
-	}
-	return flatten(export.Config, ""), nil
-}
-
-// flatten turns nested maps into slash-joined keys; lists are values.
-func flatten(m map[string]any, prefix string) map[string]any {
-	out := make(map[string]any)
-	for k, v := range m {
-		key := k
-		if prefix != "" {
-			key = prefix + "/" + k
-		}
-		if sub, ok := v.(map[string]any); ok && !strings.Contains(k, "/") {
-			maps.Copy(out, flatten(sub, key))
-			continue
-		}
-		out[key] = v
-	}
-	return out
+	return settings, nil
 }
 
 // readProfileFile reads a profile export (YAML or JSON) and returns it as
@@ -360,25 +503,27 @@ func readProfileFile(path string) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var export map[string]any
-	// YAML is a superset of JSON.
-	err = yaml.Unmarshal(data, &export)
+	profile, err := server.ParseProfile(data)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if export["type"] != "profile" || export["name"] == nil || export["name"] == "" {
-		return nil, fmt.Errorf("%s: %w", path, errNoProfile)
-	}
-	// The checksum of a JSON export does not match the re-encoded JSON.
-	delete(export, "_jess-checksum")
-	out, err := json.Marshal(export)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	return out, nil
+	return profile, nil
 }
 
-// policyState tells whether the computer runs the current policy.
+// readRulesFile reads endpoint rules (YAML or JSON) and checks their form;
+// the client validates them fully.
+func readRulesFile(path string) (*policy.Rules, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := server.ParseRules(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return rules, nil
+}
+
 // cell makes a value safe for one column of the terminal table. Hostname,
 // OS and version come from the clients; a compromised client could otherwise
 // send tabs, newlines or escape sequences to forge rows of other computers or
@@ -397,51 +542,11 @@ func cell(s string) string {
 	}, s)
 }
 
-func policyState(c *server.Computer, seq uint64) string {
-	switch {
-	case c.Report == nil:
-		return "no report"
-	case c.Report.Error != "":
-		return fmt.Sprintf("v%d error", c.AppliedVersion)
-	case c.AppliedVersion < seq:
-		// The sequence counts all changes; an older version may still be
-		// the current one for this computer's group.
-		return fmt.Sprintf("v%d", c.AppliedVersion)
-	default:
-		return fmt.Sprintf("v%d current", c.AppliedVersion)
+// policyState shows the applied policy version and whether it is current.
+func policyState(c *server.Computer, g *server.Group) string {
+	state := server.PolicyState(c, g)
+	if state == server.PolicyNoReport {
+		return state
 	}
-}
-
-// health summarizes the core status of the last report.
-func health(c *server.Computer) string {
-	if c.Report == nil || len(c.Report.Status) == 0 {
-		return "-"
-	}
-	var st struct {
-		Ready        bool `json:"ready"`
-		Interception bool `json:"interception"`
-		Problems     []struct {
-			Type string `json:"type"`
-		} `json:"problems"`
-	}
-	if json.Unmarshal(c.Report.Status, &st) != nil {
-		return "unknown"
-	}
-	var parts []string
-	if !st.Ready {
-		parts = append(parts, "not ready")
-	}
-	if !st.Interception {
-		parts = append(parts, "no interception")
-	}
-	if len(st.Problems) > 0 {
-		parts = append(parts, fmt.Sprintf("%d problems", len(st.Problems)))
-	}
-	if len(c.Report.Drift) > 0 {
-		parts = append(parts, fmt.Sprintf("drift %d", len(c.Report.Drift)))
-	}
-	if len(parts) == 0 {
-		return "ok"
-	}
-	return strings.Join(parts, ", ")
+	return fmt.Sprintf("v%d %s", c.AppliedVersion, state)
 }

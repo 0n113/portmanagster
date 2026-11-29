@@ -225,7 +225,7 @@ func TestForeignCertificateRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := other.IssueClient(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})), "x", time.Now())
+	der, err := other.IssueClient(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})), "x", time.Now(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}

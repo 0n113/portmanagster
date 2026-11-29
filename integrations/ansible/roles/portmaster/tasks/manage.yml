@@ -1,0 +1,71 @@
+---
+- name: Read the management status
+  ansible.builtin.command:
+    argv: ["{{ portmaster_core_path }}", manage, status]
+  register: _portmaster_manage_raw
+  changed_when: false
+  check_mode: false
+
+- name: Parse the management status
+  ansible.builtin.set_fact:
+    _portmaster_manage: "{{ _portmaster_manage_raw.stdout | from_json }}"
+
+- name: Check the required management variables
+  ansible.builtin.assert:
+    that:
+      - portmaster_manage_token | length > 0
+      - portmaster_manage_server_fp | length > 0
+      - portmaster_manage_policy_key_fp | length > 0
+    fail_msg: >-
+      Set portmaster_manage_token, portmaster_manage_server_fp and portmaster_manage_policy_key_fp
+      (from `portmanagster-server token create`) to enroll at {{ portmaster_manage_server }}.
+    quiet: true
+  when: not (_portmaster_manage.enrolled | default(false) | bool)
+
+- name: Fail when enrolled at another server
+  ansible.builtin.fail:
+    msg: >-
+      This host is enrolled at {{ _portmaster_manage.server }}, not at {{ portmaster_manage_server }}.
+      Run `portmaster-core manage leave` on it first, or set portmaster_manage_fail_on_other_server: false.
+  when:
+    - _portmaster_manage.enrolled | default(false) | bool
+    - _portmaster_manage.server | default('') != portmaster_manage_server
+    - portmaster_manage_fail_on_other_server | bool
+
+- name: Enroll at the management server
+  ansible.builtin.command:
+    argv: >-
+      {{ [portmaster_core_path, 'manage', 'enroll',
+          '--server', portmaster_manage_server,
+          '--server-fp', portmaster_manage_server_fp,
+          '--policy-key-fp', portmaster_manage_policy_key_fp]
+         + (['--offline-key-fp', portmaster_manage_offline_key_fp] if portmaster_manage_offline_key_fp | length > 0 else []) }}
+  environment:
+    # Not in the process list and not in the log.
+    PORTMASTER_ENROLL_TOKEN: "{{ portmaster_manage_token }}"
+  # The token is in the task arguments; the error is shown by the next task.
+  no_log: true
+  register: _portmaster_enroll
+  failed_when: false
+  # The local API sometimes cannot identify the calling process; that
+  # refusal comes before the server and uses up nothing.
+  retries: 3
+  delay: 5
+  until: "'identify the requesting process' not in (_portmaster_enroll.stderr | default(''))"
+  # Runs only when the host is not enrolled.
+  changed_when: _portmaster_enroll.rc == 0
+  when: not (_portmaster_manage.enrolled | default(false) | bool)
+
+- name: Fail after a failed enrollment
+  ansible.builtin.fail:
+    msg: "Enrollment at {{ portmaster_manage_server }} failed: {{ _portmaster_enroll.stderr | default('') }} {{ _portmaster_enroll.stdout | default('') }}"
+  when:
+    - _portmaster_enroll is not skipped
+    - _portmaster_enroll.rc != 0
+
+- name: Expose the management status as portmaster_manage_status
+  ansible.builtin.set_fact:
+    portmaster_manage_status: >-
+      {{ (_portmaster_enroll.stdout | from_json)
+         if (_portmaster_enroll is changed and _portmaster_enroll.stdout | default('') | length > 0)
+         else _portmaster_manage }}

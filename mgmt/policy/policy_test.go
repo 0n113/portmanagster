@@ -114,3 +114,26 @@ func TestKeyFingerprint(t *testing.T) {
 		t.Fatalf("fingerprints differ or malformed: %s %s", fp1, fp2)
 	}
 }
+
+func TestBackupApps(t *testing.T) {
+	t.Parallel()
+	const restic = "restic"
+	good := []string{restic, "ssh@backup.example.lan", "UrBackup Client@192.0.2.10", restic + "@backup.example.lan."}
+	err := CheckBackupApps(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{{""}, {"@backup.lan"}, {"ssh@"}, {"a@b@c"}, {"ssh@back up.lan"}, {restic, restic}, {"x\ny"}} {
+		if CheckBackupApps(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	app, target, ok := SplitBackupApp("ssh@Backup.Example.lan.")
+	if app != "ssh" || target != "backup.example.lan" || !ok {
+		t.Fatalf("split: %q %q %v", app, target, ok)
+	}
+	if !MatchBackupTarget(target, "backup.example.lan.", "") || !MatchBackupTarget(target, "eu.backup.example.lan", "") ||
+		MatchBackupTarget(target, "evilbackup.example.lan", "") || !MatchBackupTarget("192.0.2.10", "", "192.0.2.10") {
+		t.Fatal("match")
+	}
+}

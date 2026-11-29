@@ -1,0 +1,21 @@
+---
+# Ansible collection portmanagster.portmaster. Build with
+# `ansible-galaxy collection build` in this directory.
+namespace: portmanagster
+name: portmaster
+version: 0.2.0
+readme: README.md
+authors:
+  - portmanagster
+description: Install, configure, back up and check the Portmaster firewall through portmaster-core.
+license:
+  - GPL-3.0-or-later
+tags: [portmaster, firewall, security, linux]
+dependencies: {}
+repository: https://github.com/0n113/portmanagster
+documentation: https://github.com/0n113/portmanagster/blob/development/integrations/ansible/README.md
+homepage: https://github.com/0n113/portmanagster
+issues: https://github.com/0n113/portmanagster/issues
+build_ignore:
+  - "*.tar.gz"
+  - .ansible

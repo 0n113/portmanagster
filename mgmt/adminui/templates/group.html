@@ -1,0 +1,210 @@
+{{define "content"}}
+{{with .Data}}
+<p class="crumbs"><a href="/groups">Groups</a> /</p>
+<h1>{{.Name}}</h1>
+<p class="hint">Changed {{datetime .Updated}} ({{ago $.Now .Updated}}). Changes reach the computers of the group with their next pull (within about 5 minutes).</p>
+
+<h2>Settings</h2>
+{{if .Settings}}
+<div class="table-wrap"><table>
+  <thead><tr><th>Key</th><th>Value</th><th>Kind</th></tr></thead>
+  <tbody>
+  {{range .Settings}}
+  <tr><td><code>{{.Key}}</code></td><td><code class="wrap">{{json .Value}}</code></td>
+  <td>{{if .Locked}}<span class="badge locked">locked</span>{{else}}<span class="badge default">default</span>{{end}}</td></tr>
+  {{end}}
+  </tbody>
+</table></div>
+<p class="hint">Locked settings cannot be changed on the computers; defaults can be overridden by a local admin, which the computer reports.</p>
+{{else}}
+<p class="empty">No settings.</p>
+{{end}}
+{{if $.CanWrite}}
+<details class="edit"{{if $.Error}} open{{end}}><summary>Edit settings</summary>
+<form method="post" action="/groups/{{.Name | pathEscape}}/settings">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Settings (a settings export in YAML or JSON, as from <code>portmaster-core settings export</code>; replaces all settings)
+    <textarea name="settings" rows="12" spellcheck="false">{{.Form.Settings}}</textarea></label>
+  <label>Locked keys, one per line (others are defaults a local admin may override)
+    <textarea name="locked" rows="4" spellcheck="false">{{.Form.Locked}}</textarea></label>
+  <label class="check"><input type="checkbox" name="lockall" value="1"> Lock all keys of the settings</label>
+  <button type="submit" class="primary-inline">Save settings</button>
+</form>
+</details>
+{{end}}
+
+<h2>Endpoint rules</h2>
+{{with .Rules}}
+{{if .Endpoints}}<h3>Outgoing</h3><ol class="keys">{{range .Endpoints}}<li><code>{{.}}</code></li>{{end}}</ol>{{end}}
+{{if .ServiceEndpoints}}<h3>Incoming</h3><ol class="keys">{{range .ServiceEndpoints}}<li><code>{{.}}</code></li>{{end}}</ol>{{end}}
+<p class="hint">These rules come before all app profile and global rules.</p>
+{{else}}
+<p class="empty">No rules.</p>
+{{end}}
+{{if $.CanWrite}}
+<details class="edit"{{if $.Error}} open{{end}}><summary>Edit rules</summary>
+<form method="post" action="/groups/{{.Name | pathEscape}}/rules">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <p class="hint">One rule per line, starting with <code>+ </code> (allow) or <code>- </code> (block), e.g. <code>- ads.example.com</code> or <code>- MAL</code>. Empty fields remove the rules.</p>
+  <label>Outgoing <textarea name="endpoints" rows="5" spellcheck="false">{{.Form.Endpoints}}</textarea></label>
+  <label>Incoming <textarea name="serviceEndpoints" rows="3" spellcheck="false">{{.Form.ServiceEndpoints}}</textarea></label>
+  <button type="submit" class="primary-inline">Save rules</button>
+</form>
+</details>
+{{end}}
+
+<h2>App profiles</h2>
+{{if .Profiles}}
+{{range .Profiles}}
+<details><summary>{{or .Name "(no name)"}} · {{.Settings}} setting(s)</summary>
+<pre>{{prettyJSON .JSON}}</pre>
+{{if $.CanWrite}}
+<form method="post" action="/groups/{{$.Data.Name | pathEscape}}/profiles/remove" data-confirm="Remove the profile {{.Name}} from the group?">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="profile" value="{{.Name}}">
+  <button type="submit" class="danger">Remove profile</button>
+</form>
+{{end}}
+</details>
+{{end}}
+{{else}}
+<p class="empty">No profiles.</p>
+{{end}}
+{{if $.CanWrite}}
+<details class="edit"><summary>Add a profile</summary>
+<form method="post" action="/groups/{{.Name | pathEscape}}/profiles" enctype="multipart/form-data">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <p class="hint">A profile export (YAML or JSON, from <code>portmaster-core profile export</code>); a profile with the same name is replaced.</p>
+  <label>File <input type="file" name="file" accept=".yaml,.yml,.json"></label>
+  <label>or paste it <textarea name="profile" rows="6" spellcheck="false"></textarea></label>
+  <button type="submit" class="primary-inline">Save profile</button>
+</form>
+</details>
+{{end}}
+
+<h2>Computers</h2>
+{{if .Computers}}
+<div class="table-wrap"><table>
+  <thead><tr><th>Hostname</th><th>Last seen</th><th>Policy</th><th>Health</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Computers}}
+  <tr{{if not .OK}} class="attention"{{end}}>
+    <td><a href="/computers/{{.ID | pathEscape}}">{{or .Hostname .ID}}</a></td>
+    <td title="{{datetime .LastSeen}}">{{ago $.Now .LastSeen}}</td>
+    <td>{{if .AppliedVersion}}v{{.AppliedVersion}} {{end}}<span class="badge {{.Policy}}">{{.Policy}}</span></td>
+    <td>{{.Health}}</td>
+    <td><span class="badge {{.State}}">{{.State}}</span></td>
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{else}}
+<p class="empty">No computer in this group.</p>
+{{end}}
+{{with .Offline}}
+<h2>Offline signing</h2>
+<p>Offline signing is on (key <code class="wrap">{{.KeyFP}}</code>). The computers apply only the group policy
+signed with the offline key; the settings, rules and profiles on this page are the draft for the next signing.</p>
+{{if .Signed}}
+<p>Published: version {{.Signed.Version}}, signed {{datetime .Signed.Signed}}.</p>
+{{else}}
+<p class="msg warn-box"><strong>No signed policy yet.</strong> The computers of this group keep their last policy until one is published.</p>
+{{end}}
+{{if .OldKey}}<p class="msg warn-box"><strong>Signed with a previous offline key.</strong> The computers of this group keep their last policy until it is signed with the current key and published.</p>{{end}}
+{{if and .Signed .DraftDiffers}}<p class="msg warn-box">The draft differs from the published policy; sign and publish it to apply the changes.</p>{{end}}
+{{if and .Signed (not .DraftDiffers)}}<p class="hint">The draft is the same as the published policy.</p>{{end}}
+<p><a href="/groups/{{$.Data.Name | pathEscape}}/export">Download the draft for signing</a>, then on the admin computer:
+<code>portmanagster-server sign --key offline.key {{$.Data.Name}}.json</code></p>
+{{if $.CanWrite}}
+<form class="filters" method="post" action="/groups/{{$.Data.Name | pathEscape}}/publish" enctype="multipart/form-data">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Signed file <input type="file" name="file" accept=".json,application/json" required></label>
+  <button type="submit">Publish signed policy</button>
+</form>
+{{end}}
+{{end}}
+
+<h2>Alerts</h2>
+<p>A computer of this group raises a silent alert after <strong>{{duration .SilentAfter}}</strong> without contact{{if not .SilentAfter}} (the silent alert is off){{end}}.</p>
+{{if $.CanWrite}}
+<form class="filters" method="post" action="/groups/{{.Name | pathEscape}}/silentafter">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Silent after <input name="after" value="{{if .SilentAfter}}{{duration .SilentAfter}}{{else}}0{{end}}" size="6"></label>
+  <button type="submit">Save</button>
+  <span class="hint">e.g. 24h or 90m; 0 turns the silent alert off</span>
+</form>
+{{end}}
+<p>An app raises a denials alert when <strong>{{.DenialAlert}}</strong> or more of its connections on one computer were blocked within an hour{{if not .DenialAlert}} (the denials alert is off){{end}}{{if not .BlockSummary}}; this needs the block summary{{end}}.</p>
+{{if $.CanWrite}}
+<form class="filters" method="post" action="/groups/{{.Name | pathEscape}}/denialalert">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Blocked per hour <input name="count" value="{{.DenialAlert}}" size="6" inputmode="numeric"></label>
+  <button type="submit">Save</button>
+  <span class="hint">e.g. 500; 0 turns the denials alert off</span>
+</form>
+{{end}}
+{{if .Alerts}}
+{{template "alerttable" (alertTable $ .Alerts (printf "/groups/%s" (.Name | pathEscape)))}}
+{{end}}
+<p class="hint"><a href="/alerts?group={{.Name | urlquery}}">Open alerts of this group</a></p>
+
+<h2>Block summary</h2>
+{{if .BlockSummary}}
+<p><strong>On.</strong> Every report of the computers counts their blocked connections per app, reason, filter
+list and domain or IP, and lists the apps with allowed connections (name and a hash of the path, for the new app
+alert); no connection details, no user names. The Portmaster app on the computers shows this.</p>
+{{if .Blocks}}
+{{template "blocktable" .Blocks}}
+<p class="hint">The largest of the last 24 hours. <a href="/blocks?group={{.Name | urlquery}}">All blocks of this group</a></p>
+{{else}}
+<p class="empty">No blocked connections in the last 24 hours.</p>
+{{end}}
+{{else}}
+<p>Off. The computers send no summary of their blocked connections.</p>
+{{end}}
+{{if $.CanWrite}}
+<form method="post" action="/groups/{{.Name | pathEscape}}/blocksummary"{{if not .BlockSummary}} data-confirm="Turn on the block summary for {{.Name}}? It is personal data in many places (which apps were used, which domains were blocked); the users see that it is on."{{end}}>
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="on" value="{{if .BlockSummary}}0{{else}}1{{end}}">
+  <button type="submit">{{if .BlockSummary}}Turn block summary off{{else}}Turn block summary on{{end}}</button>
+</form>
+{{end}}
+
+<h2>Backups</h2>
+{{if .BackupApps}}
+<p>The computers report the last allowed connection of {{range $i, $e := .BackupApps}}{{if $i}}, {{end}}<code>{{$e}}</code>{{end}}
+(times, number of connections and the domain or IP, nothing else). A computer raises a backup alert after
+{{if .BackupAfter}}<strong>{{duration .BackupAfter}}</strong> without such a connection{{else}}nothing (the backup alert is off){{end}}.
+<a href="/backups?group={{.Name | urlquery}}">Backup state of this group</a></p>
+{{else}}
+<p>No backup agents: the computers report no backup state.</p>
+{{end}}
+{{if $.CanWrite}}
+<form method="post" action="/groups/{{.Name | pathEscape}}/backupapps">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Backup agents<br><textarea name="apps" rows="3" cols="40" placeholder="restic&#10;ssh@backup.example.lan">{{range .BackupApps}}{{.}}
+{{end}}</textarea></label>
+  <p class="hint">One per line: the app name as shown in the Portmaster, optionally with <code>@</code> and the domain or IP of
+  the backup server (needed for Borg, which connects through <code>ssh</code>). Part of the policy{{if .Signed}}: with offline
+  signing it applies after the next signed publish{{end}}.</p>
+  <button type="submit">Save backup agents</button>
+</form>
+<form class="filters" method="post" action="/groups/{{.Name | pathEscape}}/backupafter">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Backup alert after <input name="after" value="{{if .BackupAfter}}{{duration .BackupAfter}}{{else}}0{{end}}" size="6"></label>
+  <button type="submit">Save</button>
+  <span class="hint">e.g. 48h; 0 turns the backup alert off</span>
+</form>
+{{end}}
+
+{{if $.CanWrite}}
+<p><a href="/tokens?group={{.Name | urlquery}}">Create an enrollment token for this group</a></p>
+{{if not .Computers}}
+<form method="post" action="/groups/{{.Name | pathEscape}}/delete" data-confirm="Delete the group {{.Name}} and its unused tokens?">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button type="submit" class="danger">Delete group</button>
+</form>
+{{end}}
+{{end}}
+{{end}}
+{{end}}

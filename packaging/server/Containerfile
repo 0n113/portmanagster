@@ -1,0 +1,26 @@
+# Container image of portmanagster-server. Build the context with
+# build-image.sh, which also builds the image with podman or docker.
+# No base image: the server is a static Go binary.
+FROM scratch
+ARG TARGETARCH
+ARG VERSION=dev
+
+# /etc (CA bundle for webhooks and syslog over TLS, passwd and group),
+# /tmp for SQLite and the data directory, owned by the server user (0700).
+ADD rootfs.tar /
+COPY portmanagster-server-${TARGETARCH} /usr/bin/portmanagster-server
+
+LABEL org.opencontainers.image.title="portmanagster-server" \
+      org.opencontainers.image.description="Management server for Portmaster clients" \
+      org.opencontainers.image.source="https://github.com/0n113/portmanagster" \
+      org.opencontainers.image.documentation="https://github.com/0n113/portmanagster/blob/development/docs/management-server.md" \
+      org.opencontainers.image.licenses="GPL-3.0-only" \
+      org.opencontainers.image.version="${VERSION}"
+
+ENV PATH=/usr/bin
+USER 65532:65532
+VOLUME /var/lib/portmanagster
+# 8443: client API (mutual TLS), 8444: admin UI (publish it to localhost only).
+EXPOSE 8443 8444
+ENTRYPOINT ["/usr/bin/portmanagster-server", "--dir", "/var/lib/portmanagster"]
+CMD ["serve", "--listen", ":8443", "--admin-listen", ":8444"]

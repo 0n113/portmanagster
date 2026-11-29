@@ -25,6 +25,8 @@
     - name: Import the sshd profile
       ansible.builtin.command:
         argv: ["{{ portmaster_core_path }}", profile, import, --allow-replace, "{{ portmaster_managed_dir }}/ssh-profile.yaml"]
+      # Runs only when the profile file changed.
+      changed_when: true
   rescue:
     # Without the file, the next run writes and imports it again.
     - name: Remove the sshd profile file after a failed import
@@ -49,6 +51,14 @@
 
 - name: Run pending restarts
   ansible.builtin.meta: flush_handlers
+
+- name: Wait after a possible restart before enrolling
+  ansible.builtin.include_tasks: wait.yml
+  when: portmaster_manage_server | length > 0
+
+- name: Enroll at the management server
+  ansible.builtin.include_tasks: manage.yml
+  when: portmaster_manage_server | length > 0
 
 - name: Wait again after a possible restart
   ansible.builtin.include_tasks: wait.yml

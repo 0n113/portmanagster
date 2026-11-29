@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/safing/jess"
+	"github.com/safing/portmaster/mgmt/policy"
 )
 
 // Files in the state directory <data>/managed.
@@ -34,11 +34,19 @@ var (
 
 // State is the enrollment state of this computer.
 type State struct {
+	// Pins are the pinned offline key and the versions of the applied
+	// offline-signed group policies.
+	policy.Pins
+
 	Server     string    `json:"server"`
 	ComputerID string    `json:"computerId"`
 	Enrolled   time.Time `json:"enrolled"`
 	// PolicyKey is the pinned public policy key in jess text format.
 	PolicyKey string `json:"policyKey"`
+	// NextPolicyKey is the next policy key the server named while it
+	// rotates its key; policies signed with it are accepted and replace
+	// the pin.
+	NextPolicyKey string `json:"nextPolicyKey,omitempty"`
 	// AppliedVersion is the highest policy version applied; older policies
 	// are refused.
 	AppliedVersion uint64 `json:"appliedVersion"`
@@ -92,10 +100,6 @@ func (d stateDir) writeFile(name string, data []byte) error {
 		return err
 	}
 	return os.Rename(tmp, d.path(name))
-}
-
-func (d stateDir) policyKey(s *State) (*jess.Signet, error) {
-	return jess.RecipientFromTextFormat(s.PolicyKey)
 }
 
 func (d stateDir) caPool() (*x509.CertPool, error) {

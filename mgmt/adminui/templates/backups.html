@@ -1,0 +1,24 @@
+{{define "content"}}
+<h1>Backups</h1>
+<p class="hint">The last connection of the backup agents of each computer, as the Portmaster saw it: the agent
+reached its server, which does not prove that the backup succeeded. Set the agents and the threshold on the
+group page.</p>
+{{with .Data}}
+{{if .Groups}}
+<form class="filters" method="get" action="/backups">
+  <label>Group
+    <select name="group"><option value="">All groups</option>
+      {{range .Groups}}<option value="{{.}}"{{if eq . $.Data.Group}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+  </label>
+  <button type="submit">Show</button>
+</form>
+{{end}}
+{{if .States}}
+<p>{{len .States}} computers{{if .Due}}, <strong>{{.Due}} without a recent backup contact</strong>{{end}}.</p>
+{{template "backuptable" .States}}
+{{else}}
+<p class="empty">No group has backup agents{{if .Group}} or the group has no computers{{end}}.</p>
+{{end}}
+{{end}}
+{{end}}

@@ -1,0 +1,33 @@
+{{define "content"}}
+<h1>Groups</h1>
+{{with .Data}}
+{{if .Groups}}
+<div class="table-wrap"><table>
+  <thead><tr><th>Name</th><th>Computers</th><th>Settings</th><th>Locked</th><th>Profiles</th><th>Rules</th><th>Changed</th></tr></thead>
+  <tbody>
+  {{range .Groups}}
+  <tr>
+    <td><a href="/groups/{{.Name | pathEscape}}">{{.Name}}</a></td>
+    <td>{{.Computers}}</td>
+    <td>{{len .Settings}}</td>
+    <td>{{len .Locked}}</td>
+    <td>{{len .Profiles}}</td>
+    <td>{{with .Rules}}{{len .Endpoints}} + {{len .ServiceEndpoints}}{{else}}0{{end}}</td>
+    <td title="{{datetime .Updated}}">{{ago $.Now .Updated}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{else}}
+<p class="empty">No groups yet.</p>
+{{end}}
+{{if $.CanWrite}}
+<h2>New group</h2>
+<form class="filters" method="post" action="/groups">
+  <input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Name <input name="name" value="{{.NewName}}" required maxlength="64"></label>
+  <button type="submit">Create group</button>
+</form>
+{{end}}
+{{end}}
+{{end}}

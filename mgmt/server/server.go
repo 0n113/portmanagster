@@ -15,6 +15,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/safing/jess"
@@ -33,6 +35,9 @@ const (
 	FileDB         = "portmanagster.db"
 
 	maxRequestSize = 64 << 10
+	// maxReportSize leaves room for a block summary with policy.MaxBlocks
+	// entries of 255-byte fields.
+	maxReportSize = 512 << 10
 )
 
 var (
@@ -53,6 +58,43 @@ type Server struct {
 	PolicyPub string
 	Log       *slog.Logger
 	Now       func() time.Time
+	// ClientValidity is the validity of new client certificates; 0 is
+	// DefaultClientValidity.
+	ClientValidity time.Duration
+
+	keyMu  sync.Mutex
+	cached *policyKeys
+	// certState is the server certificate read from the data directory.
+	certState *serverCertState
+
+	// Notify gets the raised and resolved alerts, e.g. Webhook.Notify; nil
+	// if there are no notifications.
+	Notify func([]AlertEvent)
+
+	// counters of the client API since the start, for the metrics.
+	counters apiCounters
+
+	// Started is the start of the server; the silent and backup alerts
+	// wait StartGrace after it.
+	Started time.Time
+}
+
+// StartGrace is the time after the start of the server in which no silent
+// or backup alerts are raised or resolved: after an outage, or on a standby
+// server restored from a backup, every computer looks silent until its next
+// pull (every 5 minutes) and report.
+const StartGrace = 15 * time.Minute
+
+// CheckSilent raises and resolves the silent alerts and notifies them; not
+// in the StartGrace after the start.
+func (s *Server) CheckSilent() error {
+	now := s.Now()
+	if now.Sub(s.Started) < StartGrace {
+		return nil
+	}
+	events, err := s.Store.CheckSilent(now)
+	s.notify(events)
+	return err
 }
 
 // Init creates the CA, the server certificate for hosts, the policy signing
@@ -169,6 +211,7 @@ func Load(dir string, logger *slog.Logger) (*Server, error) {
 		PolicyPub:  string(trimNL(pubText)),
 		Log:        logger,
 		Now:        time.Now,
+		Started:    time.Now(),
 	}, nil
 }
 
@@ -181,8 +224,9 @@ func trimNL(b []byte) []byte {
 
 // Fingerprints returns the fingerprints clients pin at enrollment.
 func (s *Server) Fingerprints() (serverCert, policyKey string, err error) {
-	serverCert = policy.Fingerprint(s.ServerCert.Certificate[0])
-	policyKey, err = policy.KeyFingerprint(s.PolicyKey)
+	serverCert = s.ServerFP()
+	key, _, _ := s.keys()
+	policyKey, err = policy.KeyFingerprint(key)
 	return serverCert, policyKey, err
 }
 
@@ -191,12 +235,21 @@ func (s *Server) Fingerprints() (serverCert, policyKey string, err error) {
 func (s *Server) TLSConfig() *tls.Config {
 	pool := x509.NewCertPool()
 	pool.AddCert(s.CA.Cert)
-	return &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{s.ServerCert},
-		ClientCAs:    pool,
-		ClientAuth:   tls.VerifyClientCertIfGiven,
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		ClientCAs:  pool,
+		ClientAuth: tls.VerifyClientCertIfGiven,
 	}
+	// The certificate is chosen per connection, so that a renewed one is
+	// used without a restart; clients connecting by IP send no server name,
+	// so GetCertificate would not be asked.
+	cfg.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		c := cfg.Clone()
+		c.GetConfigForClient = nil
+		c.Certificates = []tls.Certificate{s.currentCert()}
+		return c, nil
+	}
+	return cfg
 }
 
 // Handler returns the HTTP handler of the client API.
@@ -206,6 +259,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/enroll", s.handleEnroll)
 	mux.HandleFunc("GET /v1/policy", s.handlePolicy)
 	mux.HandleFunc("POST /v1/report", s.handleReport)
+	mux.HandleFunc("POST /v1/renew", s.handleRenew)
 	return mux
 }
 
@@ -242,6 +296,35 @@ func (s *Server) PolicyFor(c *Computer, now time.Time) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	offlineKey, err := s.OfflineKey()
+	if err != nil {
+		return nil, err
+	}
+	chain, err := ReadOfflineChain(s.Dir)
+	if err != nil {
+		return nil, err
+	}
+	key, _, nextPub := s.keys()
+	if offlineKey != "" {
+		// Offline signing: only the signed group policy, whose content the
+		// server cannot change, wrapped for the computer.
+		if len(g.Signed) == 0 {
+			return nil, fmt.Errorf("group %s: %w", g.Name, ErrNoSignedPolicy)
+		}
+		if !SignedWith(g, offlineKey) {
+			return nil, fmt.Errorf("group %s: %w", g.Name, ErrSignedOldKey)
+		}
+		return policy.Sign(&policy.Policy{
+			Version:       seq,
+			Issued:        now.UTC().Truncate(time.Second),
+			Computer:      c.ID,
+			Group:         g.Name,
+			Signed:        g.Signed,
+			OfflineKey:    offlineKey,
+			OfflineChain:  chain,
+			NextPolicyKey: nextPub,
+		}, key)
+	}
 	return policy.Sign(&policy.Policy{
 		Version:  seq,
 		Issued:   now.UTC().Truncate(time.Second),
@@ -249,8 +332,43 @@ func (s *Server) PolicyFor(c *Computer, now time.Time) ([]byte, error) {
 		Group:    g.Name,
 		Settings: g.Settings,
 		Locked:   g.Locked,
+		Rules:    g.Rules,
 		Profiles: g.Profiles,
-	}, s.PolicyKey)
+
+		BlockSummary:  g.BlockSummary,
+		BackupApps:    g.BackupApps,
+		OfflineChain:  chain,
+		NextPolicyKey: nextPub,
+	}, key)
+}
+
+// ExportPolicy returns the signed policy of a computer for a file, for
+// computers without a connection to the server; the client applies it with
+// "portmaster-core manage import". It is the same policy a pull returns.
+func (s *Server) ExportPolicy(id string, now time.Time) (*Computer, []byte, error) {
+	c, err := s.Store.Computer(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.Revoked {
+		return nil, nil, fmt.Errorf("%s: %w", id, errRevoked)
+	}
+	signed, err := s.PolicyFor(c, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, signed, nil
+}
+
+// notify passes alert events to Notify and logs them.
+func (s *Server) notify(events []AlertEvent) {
+	for _, ev := range events {
+		s.Log.Info("alert "+ev.Event, "id", ev.Alert.ID, "computer", ev.Alert.Computer,
+			"hostname", ev.Alert.Hostname, "kind", ev.Alert.Kind, "level", ev.Alert.Level)
+	}
+	if s.Notify != nil && len(events) > 0 {
+		s.Notify(events)
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -282,9 +400,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	now := s.Now()
 	c := &Computer{Hostname: req.Hostname, OS: req.OS, CoreVersion: req.CoreVersion}
 	var certDER []byte
+	c.CertExpires = now.Add(s.clientValidity()).UTC().Truncate(time.Second)
 	err = s.Store.Enroll(req.Token, c, now, func(id string) (string, error) {
 		var issueErr error
-		certDER, issueErr = s.CA.IssueClient(req.CSR, id, now)
+		certDER, issueErr = s.CA.IssueClient(req.CSR, id, now, s.clientValidity())
 		if issueErr != nil {
 			return "", issueErr
 		}
@@ -292,6 +411,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case errors.Is(err, ErrBadToken):
+		s.counters.enrollRefused.Add(1)
 		s.Log.Warn("enrollment with an invalid token", "remote", r.RemoteAddr, "hostname", req.Hostname)
 		writeError(w, http.StatusForbidden, err.Error())
 		return
@@ -304,12 +424,22 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.counters.enrollments.Add(1)
 	s.Log.Info("computer enrolled", "id", c.ID, "hostname", c.Hostname, "group", c.Group, "remote", r.RemoteAddr)
+	offlineKey, err := s.OfflineKey()
+	if err != nil {
+		// The computer is enrolled; it gets the offline key with its first
+		// signed policy.
+		s.Log.Error("read offline key", "err", err)
+	}
+	_, pub, nextPub := s.keys()
 	writeJSON(w, http.StatusOK, &policy.EnrollResponse{
-		ComputerID:  c.ID,
-		Certificate: string(certPEM(certDER)),
-		CA:          string(certPEM(s.CA.Cert.Raw)),
-		PolicyKey:   s.PolicyPub,
+		ComputerID:    c.ID,
+		Certificate:   string(certPEM(certDER)),
+		CA:            string(certPEM(s.CA.Cert.Raw)),
+		PolicyKey:     pub,
+		OfflineKey:    offlineKey,
+		NextPolicyKey: nextPub,
 	})
 }
 
@@ -326,15 +456,47 @@ func (s *Server) authenticate(r *http.Request) (*Computer, error) {
 	if c.Revoked {
 		return nil, errRevoked
 	}
-	if c.CertFP != policy.Fingerprint(cert.Raw) {
+	fp := policy.Fingerprint(cert.Raw)
+	switch fp {
+	case c.CertFP:
+		if c.PrevCertFP != "" {
+			// The computer uses its renewed certificate: the previous one
+			// is no longer needed.
+			err = s.Store.DropPrevCert(c.ID, fp)
+			if err != nil {
+				s.Log.Error("drop previous client certificate", "id", c.ID, "err", err)
+			}
+		}
+	case c.PrevCertFP:
+		// A renewal whose answer did not reach the computer.
+	default:
 		return nil, errCertUnknown
 	}
+	c.UsedCertFP = fp
 	return c, nil
+}
+
+// CertAlertFor returns the alert threshold for client certificates of the
+// given validity: CertAlert, or a sixth of a short validity, so that the
+// alert only comes when the renewal (at a third) failed.
+func CertAlertFor(validity time.Duration) time.Duration {
+	if validity <= 0 {
+		validity = DefaultClientValidity
+	}
+	return min(CertAlert, validity/6) //nolint:mnd // See above.
+}
+
+func (s *Server) clientValidity() time.Duration {
+	if s.ClientValidity > 0 {
+		return s.ClientValidity
+	}
+	return DefaultClientValidity
 }
 
 func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authenticate(r)
 	if err != nil {
+		s.counters.denied.Add(1)
 		s.Log.Warn("policy request denied", "remote", r.RemoteAddr, "err", err)
 		writeError(w, http.StatusForbidden, "access denied")
 		return
@@ -346,11 +508,17 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	signed, err := s.PolicyFor(c, now)
+	if errors.Is(err, ErrNoSignedPolicy) {
+		s.Log.Warn("no offline-signed policy for the group of a computer", "id", c.ID, "group", c.Group)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err != nil {
 		s.Log.Error("build policy", "id", c.ID, "err", err)
 		writeError(w, http.StatusInternalServerError, "cannot build policy")
 		return
 	}
+	s.counters.pulls.Add(1)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(signed) //nolint:gosec // Signed JSON policy, served as application/json.
 }
@@ -358,20 +526,37 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authenticate(r)
 	if err != nil {
+		s.counters.denied.Add(1)
 		s.Log.Warn("report denied", "remote", r.RemoteAddr, "err", err)
 		writeError(w, http.StatusForbidden, "access denied")
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestSize))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "cannot read request")
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxReportSize+1))
+	if err != nil || len(body) > maxReportSize {
+		writeError(w, http.StatusBadRequest, "cannot read request or report too large")
 		return
 	}
 	var report policy.Report
 	err = json.Unmarshal(body, &report)
-	if err != nil || report.Type != policy.TypeReport {
+	if err != nil || report.Type != policy.TypeReport || CheckBlocks(report.Blocks) != nil || CheckApps(report.Apps) != nil ||
+		CheckBackups(report.Backups) != nil {
 		writeError(w, http.StatusBadRequest, "invalid report")
 		return
+	}
+	if len(report.Blocks) > 0 || len(report.Apps) > 0 {
+		// Keep block summaries and app lists only of groups that ask for
+		// them.
+		g, gerr := s.Store.Group(c.Group)
+		if gerr != nil || !g.BlockSummary {
+			report.Blocks, report.Apps = nil, nil
+		}
+	}
+	if len(report.Backups) > 0 {
+		// Keep only the entries the group asks for.
+		g, gerr := s.Store.Group(c.Group)
+		report.Backups = slices.DeleteFunc(report.Backups, func(b policy.Backup) bool {
+			return gerr != nil || !slices.Contains(g.BackupApps, b.Entry)
+		})
 	}
 	now := s.Now()
 	err = s.Store.SaveReport(c.ID, &report, now)
@@ -380,8 +565,17 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "cannot store report")
 		return
 	}
-	if len(report.Drift) > 0 {
-		s.Log.Info("drift corrected", "id", c.ID, "hostname", c.Hostname, "settings", report.Drift)
+	s.counters.reports.Add(1)
+	events, err := s.Store.EvaluateReport(c, &report, now)
+	if err != nil {
+		s.Log.Error("evaluate alerts", "id", c.ID, "err", err)
+	}
+	s.notify(events)
+	if len(report.Overridden) > 0 {
+		s.Log.Info("policy defaults overridden locally", "id", c.ID, "hostname", c.Hostname, "settings", report.Overridden)
+	}
+	if len(report.Refused) > 0 {
+		s.Log.Warn("client refused policy settings", "id", c.ID, "hostname", c.Hostname, "settings", report.Refused)
 	}
 	if report.Error != "" {
 		s.Log.Warn("client reports an error", "id", c.ID, "hostname", c.Hostname, "err", report.Error)
@@ -389,8 +583,20 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handlePolicyKey returns the public policy key, so that a client can check
-// it against its pin before it uses the enrollment token.
+// handlePolicyKey returns the public policy key and the offline key, if set,
+// so that a client can check them against its pins before it uses the
+// enrollment token.
 func (s *Server) handlePolicyKey(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"policyKey": s.PolicyPub})
+	_, pub, _ := s.keys()
+	keys := map[string]string{"policyKey": pub}
+	offlineKey, err := s.OfflineKey()
+	if err != nil {
+		s.Log.Error("read offline key", "err", err)
+		writeError(w, http.StatusInternalServerError, "cannot read the offline key")
+		return
+	}
+	if offlineKey != "" {
+		keys["offlineKey"] = offlineKey
+	}
+	writeJSON(w, http.StatusOK, keys)
 }
