@@ -3,7 +3,7 @@
 # `ansible-galaxy collection build` in this directory.
 namespace: portmanagster
 name: portmaster
-version: 0.1.0
+version: 0.2.0
 readme: README.md
 authors:
   - portmanagster
