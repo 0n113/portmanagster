@@ -75,8 +75,9 @@ agent config and rules below and the shipper snippets work on them too.
 ## Wazuh
 
 1. Agent: add the contents of `wazuh/ossec-agent.conf` to the agent's `ossec.conf`
-   (the `full_command` check may need `wazuh_command.remote_commands=1` in the agent's
-   `local_internal_options.conf` if pushed from the manager), then `systemctl restart wazuh-agent`.
+   (when the `full_command` check is pushed from the manager in `agent.conf`, the agent needs
+   `logcollector.remote_commands=1` in its `local_internal_options.conf`), then
+   `systemctl restart wazuh-agent`.
 2. Manager: copy `wazuh/portmaster_rules.xml` to `/var/ossec/etc/rules/`, test with
    `/var/ossec/bin/wazuh-logtest`, then `systemctl restart wazuh-manager`.
 3. Adjust the list IDs in rule 100803 (`MAL|PHISH|BAD`) to the filter lists you enabled.
@@ -88,6 +89,29 @@ status check CRITICAL (12) / UNKNOWN (10) / WARNING (5).
 `wazuh/test/test-rules.sh` checks every rule with `wazuh-logtest` in a Wazuh manager container
 (podman or docker, default image `wazuh/wazuh-manager:4.14.1`) against the sample events in
 `wazuh/test/events.tsv`. Run it after changing the rules.
+
+### Wazuh dashboard
+
+`wazuh/dashboards/portmaster.ndjson` holds a dashboard "Portmaster" with 12 visualizations of the
+alerts of these rules (index pattern `wazuh-alerts-*`, the default of the Wazuh dashboard):
+blocked connections, blocked by filter lists, malware/phishing hits and status problems as
+numbers; alerts over time by rule; computers (`data.host`), apps and domains with blocked
+connections; filter lists; malware and phishing hits by computer, app and domain; blocked
+inbound connections from public addresses; status problems by agent.
+
+Import: Wazuh dashboard → Dashboards Management → Saved objects → Import, choose the file
+(with "Automatically overwrite conflicts" for an update). If your index pattern has another
+ID, the import asks which one to use. Or by API:
+`curl -X POST 'https://wazuh.example.lan/api/saved_objects/_import?overwrite=true' -H 'osd-xsrf: true' -u USER -F file=@portmaster.ndjson`.
+Then open Dashboards → "Portmaster".
+
+`wazuh/test/test-dashboard.sh` checks it end to end in containers (podman or docker, Wazuh
+4.14.1 by default; manager, indexer and dashboard, about 3 GB of images): the manager turns
+sample events (`wazuh/test/events.py`) and a CRITICAL status check into alerts with the rules
+above, the alerts go into the indexer, the objects are imported into the dashboard, and the
+test checks the import, that every field of the visualizations is aggregatable, and the
+numbers of the panels. Indexer and dashboard run without the security plugin, so the test
+needs no credentials. `KEEP=1` keeps it running to look at the dashboard.
 
 ## Other shippers
 
