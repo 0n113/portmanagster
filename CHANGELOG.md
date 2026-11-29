@@ -8,6 +8,10 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Grafana dashboard for the connection events in Loki (`integrations/siem/grafana/`): totals,
+  blocked connections by computer, app, domain and filter list, allowed connections by country
+  and app, the latest connections blocked by a filter list, a computer filter; with a container
+  test that checks every panel query against sample data.
 - `portmaster-core connections --syslog udp://|tcp://|tls://HOST` sends the connection events
   to a syslog server instead of stdout (RFC 5424 with the JSON line as message, severity by
   verdict, octet counting over TCP and TLS, `--syslog-ca`); with `--cursor` a connection that
