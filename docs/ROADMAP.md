@@ -145,13 +145,25 @@ to trust it over years: monitoring, limits that are known, and a plan for a dead
   (computers by state, policy state and silence, open alerts by kind, client API counters,
   database size, certificate ends, last backup). Check commands for Zabbix and Icinga in
   `integrations/rmm/README.md`.
-- Load test and documented limits: a tool that simulates N enrolled clients (enroll, pull,
-  report with a full block summary) against one server, run in CI with a small N and by hand
-  with 1,000 and 5,000. Publish the numbers (CPU, memory, database growth per day) in
-  management-server.md. Why: nobody knows the limit today; there is no benchmark, and
-  `Store.Computers()` and the page "Computers" load every computer with its last report on
-  each request, without paging. Size M. Needs: nothing.
-  Test: the tool is the test; fix what it finds (paging, indexes) in follow-up PRs.
+- Done: load test and documented limits: `portmanagster-loadtest` simulates N computers
+  (enroll, pull and verify, report with a full block summary) and measures latency, server
+  CPU, memory and database growth; CI runs it with 12 computers (`TestRun`). Measured with
+  1,000, 5,000 and 11,000 computers, numbers in management-server.md ("Limits and load
+  test"): no errors; the client API is not the limit up to about 10,000 computers with full
+  block summaries.
+- Block summaries at scale (found by the load test): the page "Blocks" and `blocks` sum all
+  rows of the selected hours under the database lock, 15 s with 11,000 computers and 2.2
+  million rows, while pulls and reports wait. Keep an hourly sum over all computers (or per
+  group) next to the per-computer rows, written with each report, and read the page from
+  it; run long admin queries on a second, read-only connection so the client API never
+  waits for them. Size M. Needs: nothing.
+  Test: the load test with 5,000 computers while the page is open: pull p99 stays below
+  50 ms; the page answers in under a second.
+- Computer list without loading every report: the computer list, the dashboard, the metrics
+  and the silent check read every computer with its last report (190 ms with 11,000
+  computers, under the database lock). Read only the columns they need, and page the
+  computer list in the admin UI. Size S. Needs: nothing.
+  Test: the load test with 11,000 computers: a metrics scrape below 50 ms.
 - Policy changes in seconds: the design promises a long-poll, the code has only the pull
   every 5 minutes (`PullInterval` in `service/managed/module.go`; `handlePolicy` answers at
   once). Add `GET /v1/policy?wait=...&have=VERSION` that returns when the group changes.

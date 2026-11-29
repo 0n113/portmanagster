@@ -8,6 +8,10 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Load test for the management server: `portmanagster-loadtest` simulates enrolled computers
+  (enroll, pull and verify, report with a full block summary) and prints latencies, errors,
+  server CPU, memory and database size. Measured limits with 1,000 to 11,000 computers are in
+  management-server.md ("Limits and load test").
 - Warm standby of the management server, documented in management-server.md: copy the
   verified backups to a second host, verify them daily, restore and switch the DNS name on
   failover; what is lost and why both must never run.
