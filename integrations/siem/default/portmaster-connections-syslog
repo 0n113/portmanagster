@@ -1,0 +1,11 @@
+# Settings of portmaster-connections-syslog.service.
+
+# The syslog server: udp://HOST[:514], tcp://HOST[:601] or tls://HOST[:6514],
+# optionally with ?facility=NAME (user, daemon, auth, local0 to local7;
+# default daemon). UDP loses messages unnoticed; prefer tcp:// or tls://.
+PORTMASTER_SYSLOG=tcp://siem.example.lan:601
+
+# More options of `portmaster-core connections`, e.g.:
+#   --blocked                      only blocked, dropped and failed connections
+#   --syslog-ca /etc/portmaster/siem-ca.pem   CA of a tls:// server (default: system roots)
+PORTMASTER_SYSLOG_ARGS=

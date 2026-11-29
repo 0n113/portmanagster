@@ -34,7 +34,9 @@ computers early.
   Graylog.
 - Done with the management server: the alerts to syslog (RFC 5424 over UDP, TCP or TLS,
   `serve --alert-syslog`).
-- Open: dashboards, syslog output of the connection events of the computers.
+- Done: syslog output of the connection events of the computers
+  (`portmaster-core connections --syslog`, RFC 5424 over UDP, TCP or TLS, with a systemd timer).
+- Open: dashboards.
 - Done with the management server (step 4, phase C5): alerts for blocked connections to malware
   domains and new apps with network access, with a webhook.
 - Done with the management server: the `denials` alert for many blocked connections of one app

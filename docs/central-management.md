@@ -105,6 +105,8 @@ sudo /usr/lib/portmaster/portmaster-core connections --since 1h
 sudo /usr/lib/portmaster/portmaster-core connections --since 1h --blocked
 # Periodic export: each run prints only connections not printed before.
 sudo /usr/lib/portmaster/portmaster-core connections --cursor /var/lib/portmaster/connections-export.cursor
+# The same to a syslog server instead of stdout (RFC 5424, the JSON line as message).
+sudo /usr/lib/portmaster/portmaster-core connections --cursor /var/lib/portmaster/connections-syslog.cursor --syslog tcp://siem.lan:601
 ```
 
 Each line has the computer (`host`), the app (`app`, `path`, `pid`), the destination
@@ -115,7 +117,8 @@ it already exported. By default it reads the recent connections the Portmaster k
 `--history` also searches the network history, if it is enabled.
 
 [integrations/siem/](../integrations/siem/README.md) runs the export every minute into
-`/var/log/portmaster/connections.json` and has the Wazuh rules. The log contains every domain the
+`/var/log/portmaster/connections.json` or to a syslog server (`udp://`, `tcp://` or `tls://`,
+with `--syslog-ca` for a private CA), and has the Wazuh rules. The log contains every domain the
 computer connects to; restrict access to it and keep it only as long as needed.
 
 ## Remote access

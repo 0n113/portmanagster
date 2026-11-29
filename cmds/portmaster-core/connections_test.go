@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/safing/portmaster/mgmt/syslog"
 )
 
 type fakeNetquery struct {
@@ -180,5 +185,127 @@ func TestConnectionCursorPrune(t *testing.T) {
 	}
 	if _, ok := c.Seen["new"]; !ok || c.Started != 1000+cursorOverlap+5 {
 		t.Errorf("unexpected cursor: %+v", c)
+	}
+}
+
+// failingSender keeps the messages and fails after n.
+type failingSender struct {
+	n    int
+	msgs []syslog.Message
+}
+
+var errSendFailed = errors.New("send failed")
+
+func (f *failingSender) Send(_ context.Context, m syslog.Message) error {
+	if len(f.msgs) >= f.n {
+		return errSendFailed
+	}
+	f.msgs = append(f.msgs, m)
+	return nil
+}
+
+func TestSendConnectionsSyslog(t *testing.T) { //nolint:paralleltest // Changes package flags.
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	fake := &fakeNetquery{rows: []map[string]any{
+		fakeRow("a", now.Add(-3*time.Minute), 2),
+		fakeRow("b", now.Add(-2*time.Minute), 3),
+		fakeRow("c", now.Add(-time.Minute), 2),
+	}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	oldAPI, oldCursor, oldSince := syncAPIAddress, connCursor, connSince
+	defer func() { syncAPIAddress, connCursor, connSince = oldAPI, oldCursor, oldSince }()
+	syncAPIAddress = strings.TrimPrefix(srv.URL, "http://")
+	connCursor = filepath.Join(t.TempDir(), "cursor.json")
+	connSince = time.Hour
+
+	// Two messages are sent, the third fails.
+	f := &failingSender{n: 2}
+	err := sendConnections(context.Background(), f, now)
+	if !errors.Is(err, errSendFailed) || len(f.msgs) != 2 {
+		t.Fatalf("sent %d: %v", len(f.msgs), err)
+	}
+	m := f.msgs[1]
+	var ev ConnectionEvent
+	err = json.Unmarshal(m.Body, &ev)
+	if err != nil || ev.ID != "b" || ev.Verdict != "blocked" || m.MsgID != "connection" ||
+		!m.Time.Equal(now.Add(-2*time.Minute)) || m.Hostname != ev.Host || m.Severity != syslog.SeverityWarning {
+		t.Fatalf("message %+v, event %+v: %v", m, ev, err)
+	}
+
+	// The next run sends only the connection that failed.
+	f = &failingSender{n: 10}
+	err = sendConnections(context.Background(), f, now.Add(time.Minute))
+	if err != nil || len(f.msgs) != 1 || !strings.Contains(string(f.msgs[0].Body), `"id":"c"`) {
+		t.Fatalf("second run sent %d: %v", len(f.msgs), err)
+	}
+}
+
+func TestSendConnectionsTCP(t *testing.T) { //nolint:paralleltest // Changes package flags.
+	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	fake := &fakeNetquery{rows: []map[string]any{fakeRow("a", now.Add(-time.Minute), 3)}}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	oldAPI, oldCursor := syncAPIAddress, connCursor
+	defer func() { syncAPIAddress, connCursor = oldAPI, oldCursor }()
+	syncAPIAddress = strings.TrimPrefix(srv.URL, "http://")
+	connCursor = ""
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	got := make(chan string, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		data, _ := io.ReadAll(conn)
+		got <- string(data)
+	}()
+	w, err := connectionSyslog("tcp://"+ln.Addr().String()+"?facility=local4", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sendConnections(context.Background(), w, now)
+	w.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Octet counting, local4 (20) * 8 + warning (4), as the connection is
+	// on a filter list.
+	size, msg, _ := strings.Cut(<-got, " ")
+	if strconv.Itoa(len(msg)) != size || !strings.HasPrefix(msg, "<164>1 "+now.Add(-time.Minute).Format(time.RFC3339)+" ") {
+		t.Fatalf("message %s %q", size, msg)
+	}
+	fields := strings.SplitN(msg, " ", 8)
+	if fields[3] != "portmaster" || fields[5] != "connection" || !strings.HasPrefix(fields[7], `{"time":`) {
+		t.Fatalf("message %q", msg)
+	}
+}
+
+func TestConnectionSeverity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ev   ConnectionEvent
+		want int
+	}{
+		{ConnectionEvent{Verdict: "accepted"}, syslog.SeverityInfo},
+		{ConnectionEvent{Verdict: "blocked"}, syslog.SeverityNotice},
+		{ConnectionEvent{Verdict: "dropped"}, syslog.SeverityNotice},
+		{ConnectionEvent{Verdict: "blocked", FilterLists: []string{"MAL"}}, syslog.SeverityWarning},
+	} {
+		if got := connectionSeverity(&tc.ev); got != tc.want {
+			t.Errorf("%+v: %d, want %d", tc.ev, got, tc.want)
+		}
+	}
+	_, err := connectionSyslog("tls://siem.lan", filepath.Join(t.TempDir(), "missing.pem"))
+	if err == nil {
+		t.Error("missing CA file accepted")
 	}
 }

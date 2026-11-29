@@ -1,24 +1,14 @@
 package server
 
 import (
-	"bufio"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"io"
-	"math/big"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
-
-const syslogName = "syslog.test"
 
 func testEvent(level, event string) AlertEvent {
 	now := time.Unix(1_800_000_000, 0).UTC()
@@ -99,144 +89,14 @@ func TestSyslogUDP(t *testing.T) {
 	}
 }
 
-// readOctetCounted reads one octet-counted message; it returns "" on an
-// error, as it runs in the goroutine of a test server.
-func readOctetCounted(r *bufio.Reader) string {
-	size, err := r.ReadString(' ')
-	if err != nil {
-		return ""
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(size))
-	if err != nil {
-		return ""
-	}
-	buf := make([]byte, n)
-	_, err = io.ReadFull(r, buf)
-	if err != nil {
-		return ""
-	}
-	return string(buf)
-}
-
-func TestSyslogTCPReconnect(t *testing.T) {
+func TestSyslogLevel(t *testing.T) {
 	t.Parallel()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	got := make(chan string, 4)
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			r := bufio.NewReader(conn)
-			got <- readOctetCounted(r)
-			// Close after one message: the sender must reconnect.
-			_ = conn.Close()
-		}
-	}()
-	l, err := NewSyslog("tcp://"+ln.Addr().String(), "", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	for i := range 2 {
-		err = l.Send(context.Background(), testEvent(LevelCritical, EventRaised))
-		if err != nil {
-			t.Fatalf("send %d: %v", i, err)
-		}
-		// Let the server close the connection before the next write.
-		msg := <-got
-		checkSyslogMessage(t, msg, 3*8+2, EventRaised)
-		time.Sleep(50 * time.Millisecond)
-	}
-}
-
-func TestSyslogTLS(t *testing.T) {
-	t.Parallel()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: syslogName},
-		DNSNames: []string{syslogName}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert, _ := x509.ParseCertificate(der)
-	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	got := make(chan string, 1)
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			// A failed handshake gives "".
-			if msg := readOctetCounted(bufio.NewReader(conn)); msg != "" {
-				got <- msg
-			}
-			_ = conn.Close()
-		}
-	}()
-	pool := x509.NewCertPool()
-	pool.AddCert(cert)
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-
-	// The name in the URL is checked: an IP is not in the certificate.
-	l, err := NewSyslog("tls://127.0.0.1:"+port, "", &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if l.Send(context.Background(), testEvent(LevelInfo, EventRaised)) == nil {
-		t.Fatal("certificate without the address accepted")
-	}
-	l, err = NewSyslog("tls://127.0.0.1:"+port, "", &tls.Config{RootCAs: pool, ServerName: syslogName, MinVersion: tls.VersionTLS12}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer l.Close()
-	err = l.Send(context.Background(), testEvent(LevelInfo, EventRaised))
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkSyslogMessage(t, <-got, 3*8+6, EventRaised)
-}
-
-func TestSyslogURL(t *testing.T) {
-	t.Parallel()
-	for _, u := range []string{"udp://siem.lan", "tcp://siem.lan:1601", "tls://[2001:db8::1]", "udp://siem.lan/?facility=local7"} {
-		_, err := NewSyslog(u, "", nil, nil)
-		if err != nil {
-			t.Errorf("%s: %v", u, err)
-		}
-	}
-	for _, u := range []string{"siem.lan:514", "http://siem.lan", "udp://", "udp://siem.lan/path", "udp://siem.lan?facility=mail"} {
-		_, err := NewSyslog(u, "", nil, nil)
-		if err == nil {
-			t.Errorf("%s accepted", u)
-		}
-	}
-	l, _ := NewSyslog("tls://siem.lan", "", nil, nil)
-	if l.Addr() != "siem.lan:6514" || l.tls.ServerName != "siem.lan" {
-		t.Fatalf("addr %s, name %s", l.Addr(), l.tls.ServerName)
-	}
 	_, err := NewSyslog("udp://siem.lan", "loud", nil, nil)
 	if err == nil {
 		t.Fatal("bad level accepted")
+	}
+	_, err = NewSyslog("http://siem.lan", "", nil, nil)
+	if err == nil {
+		t.Fatal("bad URL accepted")
 	}
 }

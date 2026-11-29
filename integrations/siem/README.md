@@ -2,7 +2,8 @@
 
 Ships Portmaster connection events (JSON lines) and health status to a SIEM.
 `portmaster-core connections --cursor FILE` exports only connections not exported before,
-so a timer can run it every minute and append to a log file that any shipper can tail.
+so a timer can run it every minute and append to a log file that any shipper can tail, or
+send them straight to a syslog server (see [Syslog](#syslog)).
 
 ## Privacy
 
@@ -25,6 +26,51 @@ Check: `systemctl list-timers portmaster-connections-export` and `tail /var/log/
 Fields per line: `time`, `ended`, `host`, `id`, `verdict`, `reason`, `filterLists`, `direction`, `type`,
 `profile`, `app`, `path`, `pid`, `domain`, `protocol`, `localIP`, `localPort`, `remoteIP`, `remotePort`,
 `country`, `asn`, `asOwner`, `bytesSent`, `bytesReceived` (empty fields are omitted).
+
+## Syslog
+
+Without a log file and shipper: `portmaster-core connections --syslog URL` sends each connection
+as one RFC 5424 message to a syslog server (rsyslog, syslog-ng, Graylog, Wazuh manager, most
+SIEMs). The message is the JSON line of the connection; APP-NAME `portmaster`, MSGID
+`connection`, HOSTNAME the computer, the time the start of the connection. Severity: warning when
+a filter list blocked it, notice when otherwise blocked, dropped or failed, info else.
+
+URLs: `udp://HOST` (port 514), `tcp://HOST` (601) or `tls://HOST` (6514), each with an optional
+port and `?facility=NAME` (`user`, `daemon`, `auth`, `local0` to `local7`; default `daemon`).
+TCP and TLS use octet counting (RFC 6587, RFC 5425). `tls://` checks the certificate of the
+server against the system roots or the CA in `--syslog-ca FILE`, and its name against the host
+in the URL. With `--cursor`, a connection that could not be sent is sent again by the next
+run; over UDP lost messages are not noticed, so prefer TCP or TLS.
+
+```sh
+install -m 644 systemd/portmaster-connections-syslog.{service,timer} /etc/systemd/system/
+install -m 600 default/portmaster-connections-syslog /etc/default/
+# Set PORTMASTER_SYSLOG (and PORTMASTER_SYSLOG_ARGS, e.g. --blocked) in /etc/default/portmaster-connections-syslog.
+systemctl daemon-reload
+systemctl enable --now portmaster-connections-syslog.timer
+```
+
+On Windows, a scheduled task does the same (as SYSTEM, every minute):
+
+```powershell
+schtasks /Create /TN "Portmaster connections to syslog" /RU SYSTEM /SC MINUTE /MO 1 /F `
+  /TR "`"C:\Program Files\Portmaster\portmaster-core.exe`" connections --cursor C:\ProgramData\Portmaster\connections-syslog.cursor --syslog tcp://siem.example.lan:601"
+```
+
+rsyslog receiving over TCP and writing the JSON to a file per host:
+
+```
+module(load="imtcp")
+input(type="imtcp" port="601" ruleset="portmaster")
+template(name="portmasterFile" type="string" string="/var/log/remote/%HOSTNAME%/portmaster.json")
+template(name="portmasterJSON" type="string" string="%msg%\n")
+ruleset(name="portmaster") {
+  if $app-name == "portmaster" then action(type="omfile" dynaFile="portmasterFile" template="portmasterJSON")
+}
+```
+
+The files then hold the same JSON lines as `/var/log/portmaster/connections.json`, so the Wazuh
+agent config and rules below and the shipper snippets work on them too.
 
 ## Wazuh
 
