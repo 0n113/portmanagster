@@ -171,10 +171,9 @@ func Restore(r io.Reader, dir string) (*BackupManifest, error) {
 	case len(entries) > 0:
 		return nil, errDirNotEmpty
 	default:
-		err = os.Remove(dir)
-		if err != nil {
-			return nil, err
-		}
+		// An empty directory is kept: it may be a mount point, e.g. the
+		// volume of a container.
+		return restoreInto(r, dir)
 	}
 	parent := filepath.Dir(filepath.Clean(dir))
 	err = os.MkdirAll(parent, 0o755) //nolint:gosec // The parent, e.g. /var/lib.
@@ -204,6 +203,35 @@ func Restore(r io.Reader, dir string) (*BackupManifest, error) {
 		return nil, err
 	}
 	keep = true
+	return m, nil
+}
+
+// restoreInto restores a backup into the existing empty directory dir: into
+// a temporary directory inside it first, then the checked files are moved up.
+func restoreInto(r io.Reader, dir string) (*BackupManifest, error) {
+	tmp, err := os.MkdirTemp(dir, ".portmanagster-restore-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	m, err := extractBackup(r, tmp)
+	if err != nil {
+		return nil, err
+	}
+	err = CheckDataDir(tmp)
+	if err != nil {
+		return nil, err
+	}
+	files, err := os.ReadDir(tmp)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		err = os.Rename(filepath.Join(tmp, f.Name()), filepath.Join(dir, f.Name()))
+		if err != nil {
+			return nil, err
+		}
+	}
 	return m, nil
 }
 

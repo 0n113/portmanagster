@@ -61,6 +61,29 @@ func TestBackupRestore(t *testing.T) {
 	if _, err := Restore(bytes.NewReader(backup), dir); !errors.Is(err, errDirNotEmpty) { //nolint:noinlineerr // Table of checks.
 		t.Fatalf("restore over data: %v", err)
 	}
+
+	// An existing empty directory (a mount point) is kept and filled.
+	mount := filepath.Join(t.TempDir(), "volume")
+	if err := os.Mkdir(mount, 0o750); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	if _, err := Restore(bytes.NewReader(backup), mount); err != nil { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("restore into empty directory: %v", err)
+	}
+	entries, _ := os.ReadDir(mount)
+	for _, e := range entries {
+		if e.IsDir() {
+			t.Fatalf("left over: %s", e.Name())
+		}
+	}
+	inMount, err := Load(mount, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = inMount.Store.Close() }()
+	if inMount.ServerFP() != s.ServerFP() {
+		t.Fatal("keys differ after restore into empty directory")
+	}
 }
 
 // tarGz builds a backup with the given files.

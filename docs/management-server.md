@@ -64,7 +64,8 @@ Non-goals (for now):
 
 ### Server: `cmds/portmanagster-server`
 
-- Go, in this repository, one static binary; packaged later as rpm/deb and a container.
+- Go, in this repository, one static binary; packaged as rpm/deb and as a container image
+  (see [Operations](#operations)).
 - Storage: SQLite (`zombiezen.com/go/sqlite`, already used by netquery), one file, backup with
   existing tools (step 3).
 - Internal CA for client certificates, created at `init`. The server's own TLS certificate is
@@ -603,6 +604,41 @@ The packages are not signed: rpm 6 (Fedora 45 and later) refuses them without
 Removing the package stops the service; a purge keeps `/var/lib/portmanagster`, which holds
 the keys of all enrolled computers.
 
+### Container image
+
+`packaging/server/build-image.sh` builds the image `portmanagster-server:dev` with podman or
+docker (`--tag NAME`, `--context-only --out DIR` writes only the build context). CI
+(`.github/workflows/server-image.yml`) builds it for amd64 and arm64 and runs it; started by
+hand with a tag, it pushes `ghcr.io/OWNER/portmanagster-server:TAG` and `:latest`.
+
+The image holds only the static binary, a CA bundle and `/etc/passwd`: no shell, no package
+manager. It runs as user 65532 without root; the data directory `/var/lib/portmanagster` is
+a volume. The entrypoint is `portmanagster-server --dir /var/lib/portmanagster`, so every
+command of the server takes the same arguments as on a host; the default command is `serve
+--listen :8443 --admin-listen :8444`.
+
+```bash
+podman volume create portmanagster
+podman run --rm -v portmanagster:/var/lib/portmanagster IMAGE init --host pm.example.lan --host 192.168.1.10
+podman run -d --name portmanagster --restart unless-stopped -v portmanagster:/var/lib/portmanagster \
+  -p 8443:8443 -p 127.0.0.1:8444:8444 IMAGE
+podman exec portmanagster portmanagster-server --dir /var/lib/portmanagster admin add alice
+podman exec portmanagster portmanagster-server --dir /var/lib/portmanagster token create --group office --url https://pm.example.lan:8443
+```
+
+Publish the admin port only on `127.0.0.1` (plain HTTP; reach it with an SSH tunnel) or give
+the UI a certificate (`--admin-cert`, `--admin-key` on a mounted path, plus `--admin-url`).
+To pass other flags, give the whole command after the image, e.g. `IMAGE serve --listen :8443
+--admin-listen :8444 --client-url https://pm.example.lan:8443 --alert-webhook URL`.
+Commands that change data (`group`, `policy`, `token`, `admin`) run with `exec` in the running
+container or with `run --rm` on the same volume; the database allows both at once.
+
+Backup and restore: `podman exec portmanagster portmanagster-server --dir
+/var/lib/portmanagster backup create --out - > pm-backup.tgz`; restore into a new, empty
+volume with `podman run --rm -v NEW:/var/lib/portmanagster -v ./pm-backup.tgz:/b.tgz:ro IMAGE
+restore /b.tgz` (the file must be readable by user 65532). Upgrade: back up, then start a new
+container of the new image on the same volume.
+
 ### Backup
 
 `backup create --out FILE` writes a tar.gz with the database (a consistent copy with
@@ -631,7 +667,7 @@ server and must enroll again; policy changes after it are lost (see below).
 1. Stop the old server if it still runs (`systemctl stop portmanagster-server`).
 2. Install the package on the new host, do not run `init`.
 3. `portmanagster-server --dir /var/lib/portmanagster restore FILE`. The directory must be
-   missing or empty. The backup is checked like `backup verify` in a temporary directory and
+   missing or empty (an empty directory, such as a container volume, is kept). The backup is checked like `backup verify` in a temporary directory and
    moved into place only when it is complete; the audit log records `server.restore`.
 4. Give the new host the DNS name or address of the old one (the computers check the
    server certificate against the CA and the host name they enrolled with). With a new name,
