@@ -159,3 +159,21 @@ func TestGroupNameInLinks(t *testing.T) {
 	mustContain(t, "groups", body, `href="/groups/a%20b%2Fc"`)
 	h.get("/groups/"+url.PathEscape("a b/c"), cookie)
 }
+
+func TestDashboardBackup(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	secret := h.addTOTPAdmin(testViewer, server.RoleViewer)
+	cookie, _ := h.login(testViewer, secret)
+	mustContain(t, "no backup", h.get("/", cookie), `<div class="tile warn" title="No backup recorded`, ">never<", "last server backup")
+
+	if err := h.store.RecordBackup(h.now.Add(-3 * time.Hour)); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	mustContain(t, "recent backup", h.get("/", cookie), `<div class="tile" title=`, ">3 h ago<")
+
+	if err := h.store.RecordBackup(h.now.Add(-server.BackupWarn - time.Hour)); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	mustContain(t, "old backup", h.get("/", cookie), `<div class="tile warn" title=`, ">2 days ago<")
+}

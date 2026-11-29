@@ -229,6 +229,11 @@ type dashboardData struct {
 	Recent    []*server.AuditEntry
 	Alerts    []*server.Alert
 	Counts    *server.AlertCounts
+	// LastBackup is the last good backup of the server (backup run or
+	// create), BackupOld when there is none or it is older than
+	// server.BackupWarn.
+	LastBackup time.Time
+	BackupOld  bool
 }
 
 func (ui *UI) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -287,6 +292,12 @@ func (ui *UI) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		ui.internalError(w, "dashboard", err)
 		return
 	}
+	data.LastBackup, err = ui.store.LastBackup()
+	if err != nil {
+		ui.internalError(w, "dashboard", err)
+		return
+	}
+	data.BackupOld = data.LastBackup.IsZero() || now.Sub(data.LastBackup) > server.BackupWarn
 	ui.render(w, http.StatusOK, "dashboard", ui.sessionPage(r, navDashboard, navDashboard, data))
 }
 

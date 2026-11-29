@@ -1,0 +1,25 @@
+# Settings of portmanagster-server-backup.service, started daily by
+# portmanagster-server-backup.timer:
+#   systemctl enable --now portmanagster-server-backup.timer
+# Run once by hand:   systemctl start portmanagster-server-backup.service
+# Last runs:          journalctl -u portmanagster-server-backup.service
+#
+# The backup holds the CA and the policy keys: whoever has it can impersonate
+# the server. Each run writes the backup, verifies it and only then stores
+# it; a failure fails the unit and keeps the older files. See
+# "portmanagster-server backup run --help" and docs/management-server.md.
+
+# Directory of the backup files (mode 0700) and how many are kept; empty
+# BACKUP_DIR writes no file (then set BACKUP_PIPE).
+BACKUP_DIR=/var/backups/portmanagster
+BACKUP_KEEP=14
+
+# Encrypt the files: a command from stdin to stdout, and the suffix of the
+# file names, e.g. with age (https://age-encryption.org):
+#BACKUP_FILTER="age -r age1..."
+#BACKUP_SUFFIX=.age
+
+# Hand the verified backup to a command on stdin, e.g. restic; the file name
+# is in $PORTMANAGSTER_BACKUP_NAME. Its passwords belong in a file readable by
+# root only (RESTIC_PASSWORD_FILE), not here.
+#BACKUP_PIPE="restic -r sftp:backup@nas:/srv/restic/pm backup --stdin --stdin-filename portmanagster.tgz"

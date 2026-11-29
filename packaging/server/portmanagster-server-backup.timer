@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily backup of the portmanagster management server
+Documentation=https://github.com/0n113/portmanagster/blob/development/docs/management-server.md
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+RandomizedDelaySec=30min
+# A run missed while the host was off starts at the next boot.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

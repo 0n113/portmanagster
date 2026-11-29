@@ -159,10 +159,12 @@ to trust it over years: monitoring, limits that are known, and a plan for a dead
   load test, since every computer then holds a connection open.
   Test: unit tests with a fake clock; VM test: a `group rules` change is applied within 10
   seconds without `manage pull`.
-- Scheduled backup in the packages: a timer `portmanagster-server-backup.timer` that runs
-  `backup create` and `backup verify`, keeps N files and can pipe to a command (age, restic);
-  the age of the last good backup on the dashboard and in the metrics. Size S.
-  Test: package test in a systemd container; a broken backup fails the unit.
+- Done: scheduled backup: `backup run` writes, verifies and only then stores a backup
+  (`--out-dir`, `--keep N`, `--filter` e.g. age, `--pipe` e.g. restic); the packages bring
+  `portmanagster-server-backup.timer` (daily, off until enabled, settings in
+  `/etc/default/portmanagster-server-backup`). The age of the last good backup is on the
+  dashboard, in `status --max-backup-age` and in the metrics. Tested in CI under systemd: a
+  broken database fails the unit and keeps the older files.
 - Warm standby, documented and tested: restore the nightly backup on a second host, switch
   the DNS name. High availability stays a non-goal; clients keep their last policy while
   the server is down. The page says what is lost (enrollments and policy changes since the

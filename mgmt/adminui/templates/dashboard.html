@@ -10,6 +10,7 @@
   <a class="tile" href="/computers?show=revoked"><span class="num">{{.Revoked}}</span><span>revoked</span></a>
   <a class="tile" href="/groups"><span class="num">{{.Groups}}</span><span>groups</span></a>
   <a class="tile" href="/tokens"><span class="num">{{.Tokens}}</span><span>valid tokens</span></a>
+  <div class="tile{{if .BackupOld}} warn{{end}}" title="{{if .LastBackup.IsZero}}No backup recorded: set up the backup timer (backup run){{else}}{{datetime .LastBackup}}{{end}}"><span class="num">{{ago $.Now .LastBackup}}</span><span>last server backup</span></div>
 </div>
 
 <h2>Open alerts</h2>
