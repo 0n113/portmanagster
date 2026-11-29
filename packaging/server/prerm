@@ -1,6 +1,6 @@
 #!/bin/sh
 set -e
 if [ "$1" = remove ]; then
-	systemctl disable --now portmanagster-server.service >/dev/null 2>&1 || :
+	systemctl disable --now portmanagster-server-backup.timer portmanagster-server.service >/dev/null 2>&1 || :
 fi
 exit 0

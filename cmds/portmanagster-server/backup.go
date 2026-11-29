@@ -12,7 +12,10 @@ import (
 	"github.com/safing/portmaster/mgmt/server"
 )
 
-var backupOut string
+var (
+	backupOut    string
+	backupRunOpt server.BackupRunOptions
+)
 
 var backupCmd = &cobra.Command{
 	Use:   "backup",
@@ -49,6 +52,43 @@ restic or age) and not on the computers it manages. --out - writes to stdout.`,
 		}
 		_, _ = fmt.Fprintf(os.Stderr, "backup of %d files written\n", len(m.Files))
 		// For status --max-backup-age and the metrics.
+		return withStore(func(s *server.Store) error {
+			return s.RecordBackup(time.Now())
+		})
+	},
+}
+
+var backupRunCmd = &cobra.Command{
+	Use:   "run --out-dir DIR [--keep N] [--filter CMD --suffix .age] [--pipe CMD]",
+	Short: "Write, verify and store a backup; the job of the backup timer",
+	Long: `Write a backup of the data directory, verify it as "backup verify" does,
+and only then store it:
+
+  --out-dir DIR   as DIR/portmanagster-YYYYMMDD-HHMMSS.tgz (mode 0600)
+  --filter CMD    through a shell command, stdin to stdout, e.g. encryption:
+                  --filter 'age -r age1...' --suffix .age
+  --keep N        keep the newest N files of DIR (with the same suffix)
+  --pipe CMD      hand the verified backup to a shell command on stdin, e.g.
+                  'restic backup --stdin --stdin-filename "$PORTMANAGSTER_BACKUP_NAME"'
+
+A failed backup, verification, filter or pipe exits non-zero and keeps the
+older files. A successful run is recorded for "status --max-backup-age", the
+metrics and the dashboard of the admin UI.`,
+	Args: cobra.NoArgs,
+	RunE: func(cmd *cobra.Command, _ []string) error {
+		res, err := server.BackupRun(cmd.Context(), dataDir, backupRunOpt)
+		if err != nil {
+			return err
+		}
+		if res.File != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "backup of %d files verified and written to %s\n", len(res.Manifest.Files), res.File)
+		}
+		if backupRunOpt.Pipe != "" {
+			_, _ = fmt.Fprintf(os.Stderr, "backup of %d files verified and handed to the pipe\n", len(res.Manifest.Files))
+		}
+		for _, name := range res.Removed {
+			_, _ = fmt.Fprintf(os.Stderr, "removed %s (--keep %d)\n", name, backupRunOpt.Keep)
+		}
 		return withStore(func(s *server.Store) error {
 			return s.RecordBackup(time.Now())
 		})
@@ -106,6 +146,12 @@ address as before (the one in its certificate).`,
 
 func init() {
 	backupCreateCmd.Flags().StringVar(&backupOut, "out", "", "backup file (created with mode 0600; - for stdout)")
-	backupCmd.AddCommand(backupCreateCmd, backupVerifyCmd)
+	f := backupRunCmd.Flags()
+	f.StringVar(&backupRunOpt.OutDir, "out-dir", "", "directory of the backup files (created with mode 0700)")
+	f.IntVar(&backupRunOpt.Keep, "keep", 14, "number of backup files kept in --out-dir (0: all)")
+	f.StringVar(&backupRunOpt.Filter, "filter", "", "shell command the backup goes through before it is written, e.g. age -r KEY")
+	f.StringVar(&backupRunOpt.Suffix, "suffix", "", "suffix of the file names after .tgz, e.g. .age with --filter")
+	f.StringVar(&backupRunOpt.Pipe, "pipe", "", "shell command that gets the verified backup on stdin, e.g. restic backup --stdin")
+	backupCmd.AddCommand(backupCreateCmd, backupRunCmd, backupVerifyCmd)
 	rootCmd.AddCommand(backupCmd, restoreCmd)
 }

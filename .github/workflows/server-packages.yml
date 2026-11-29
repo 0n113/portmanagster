@@ -66,6 +66,38 @@ jobs:
             test -e /var/lib/portmanagster/ca.crt
           '
 
+      # The backup timer in a container with systemd as PID 1: a run writes a
+      # verified file, a broken database fails the unit and keeps it.
+      - name: Backup timer under systemd
+        run: |
+          set -eux
+          printf 'FROM debian:stable-slim\nRUN apt-get update -qq && apt-get install -y -qq systemd >/dev/null\n' |
+            docker build -t pms-systemd -
+          docker run -d --name sd --privileged --cgroupns=host -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
+            -v "$PWD/dist/server:/pkg:ro" pms-systemd /lib/systemd/systemd
+          for _ in $(seq 30); do
+            docker exec sd systemctl is-system-running 2>/dev/null | grep -qE 'running|degraded' && break
+            sleep 1
+          done
+          docker exec sd sh -euxc '
+            apt-get update -qq
+            apt-get install -y -qq /pkg/portmanagster-server_*_amd64.deb
+            portmanagster-server --dir /var/lib/portmanagster init --host 127.0.0.1
+            systemctl enable --now portmanagster-server-backup.timer
+            systemctl is-active portmanagster-server-backup.timer
+            systemctl start portmanagster-server-backup.service
+            portmanagster-server backup verify /var/backups/portmanagster/portmanagster-*.tgz
+            portmanagster-server --dir /var/lib/portmanagster status --check --max-backup-age 1h
+            echo broken >/var/lib/portmanagster/portmanagster.db
+            sleep 1
+            if systemctl start portmanagster-server-backup.service; then exit 1; fi
+            systemctl is-failed portmanagster-server-backup.service
+            test "$(ls /var/backups/portmanagster | wc -l)" = 1
+            dpkg -r portmanagster-server
+            if systemctl is-enabled portmanagster-server-backup.timer; then exit 1; fi
+          '
+          docker rm -f sd
+
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: portmanagster-server-packages

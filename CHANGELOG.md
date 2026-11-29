@@ -8,6 +8,12 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Scheduled backups of the management server: `portmanagster-server backup run` writes a
+  backup, verifies it and only then stores it (`--out-dir`, `--keep N`, `--filter` for e.g.
+  age with `--suffix`, `--pipe` for e.g. restic); a failure exits non-zero and keeps the older
+  files. The packages bring `portmanagster-server-backup.timer` (daily, off until enabled;
+  settings in `/etc/default/portmanagster-server-backup`). The dashboard of the admin UI shows
+  the age of the last good backup.
 - Health check and metrics of the management server: `portmanagster-server status`
   (`--check` with Nagios exit codes, `--json`, `--max-backup-age`, `--url` to call the client
   API) checks the database, the CA and server certificate, due client certificates and the

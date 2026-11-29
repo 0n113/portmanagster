@@ -230,6 +230,7 @@ portmanagster-server serve --listen :8443 --metrics-listen 127.0.0.1:9464
 # Backup and restore of the data directory (see "Operations").
 portmanagster-server backup create --out pm-backup.tgz      # also while the server runs
 portmanagster-server backup verify pm-backup.tgz
+portmanagster-server backup run --out-dir /var/backups/portmanagster --keep 14   # create, verify, keep N; the job of the timer
 portmanagster-server --dir /var/lib/portmanagster restore pm-backup.tgz   # empty or missing directory; audited
 
 # Accounts of the admin web UI and the audit log (see "Admin web UI").
@@ -697,7 +698,7 @@ container of the new image on the same volume.
 `status` checks the data directory without the running server: the database opens and passes
 SQLite's `quick_check`, the CA and the server certificate are valid for more than 30 days,
 no client certificate passed the renewal point without a renewal, and, with
-`--max-backup-age`, the last `backup create` is younger than that. `--url` also calls the
+`--max-backup-age`, the last `backup create` or `backup run` is younger than that. `--url` also calls the
 client API (`GET /v1/policy-key` over TLS against the CA of the data directory), so it shows
 a server that is down or not reachable. `status --check` prints one line and exits with the
 codes of the Nagios plugin convention, as `portmaster-core status --check`: 0 OK, 1 WARNING,
@@ -725,7 +726,7 @@ network: listen on localhost or an internal address and let the firewall keep th
 | `portmanagster_policy_pulls_total`, `_reports_total`, `_requests_denied_total` | | Client API requests since the start |
 | `portmanagster_database_bytes` | | Database and write-ahead log |
 | `portmanagster_cert_expiry_timestamp_seconds` | cert (`ca`, `server`) | End of the certificates |
-| `portmanagster_last_backup_timestamp_seconds` | | Last `backup create` (missing before the first) |
+| `portmanagster_last_backup_timestamp_seconds` | | Last `backup create` or `backup run` (missing before the first) |
 
 Example alert rules:
 
@@ -755,14 +756,36 @@ or restic). The offline key is not on the server and not in the backup; keep it 
 admin computer and back it up there.
 
 `backup verify FILE` restores the backup into a temporary directory and checks it: hashes,
-required files, the keys and certificates load, and SQLite's integrity check. Run it after
-every backup job, e.g. a systemd timer. `backup create` records its time for `status
---max-backup-age` and the metrics:
+required files, the keys and certificates load, and SQLite's integrity check.
+
+`backup run` does both and only then stores the backup: in `--out-dir` as
+`portmanagster-YYYYMMDD-HHMMSS.tgz` (mode 0600), optionally through `--filter CMD` (a shell
+command from stdin to stdout, e.g. `age -r age1...` with `--suffix .age`), and/or handed to
+`--pipe CMD` on stdin (e.g. `restic backup --stdin --stdin-filename
+"$PORTMANAGSTER_BACKUP_NAME"`). `--keep N` (default 14) removes the oldest files with the
+same suffix after a good run; other files in the directory are not touched. A failed backup,
+check, filter or pipe exits non-zero and keeps the older files. A good run is recorded: the
+dashboard of the admin UI shows its age (in orange when there is none or it is older than
+48 hours), and so do `status --max-backup-age` and the metrics.
+
+The packages bring a daily timer for it, off until enabled. Its settings are in
+`/etc/default/portmanagster-server-backup` (`BACKUP_DIR`, `BACKUP_KEEP`, `BACKUP_FILTER`,
+`BACKUP_SUFFIX`, `BACKUP_PIPE`):
 
 ```bash
-portmanagster-server backup create --out /var/backups/pm-$(date +%F).tgz
-portmanagster-server backup verify /var/backups/pm-$(date +%F).tgz
+systemctl enable --now portmanagster-server-backup.timer   # daily at 02:30 (+ up to 30 min)
+systemctl start portmanagster-server-backup.service        # once, now
+systemctl list-timers portmanagster-server-backup.timer
+journalctl -u portmanagster-server-backup.service          # a failed run fails the unit
 ```
+
+Copy the files off the host (or use `BACKUP_PIPE`): a backup on the server's own disk does
+not survive the loss of that disk. Pair the timer with the health check:
+`status --check --max-backup-age 26h` turns WARNING when a run is missed or failed.
+
+In the container image there is no timer; a timer or cron job on the host runs `docker exec
+pms portmanagster-server --dir /var/lib/portmanagster backup run --pipe 'cat'
+>/srv/backups/pm-$(date +%F).tgz`, which writes only a verified backup to the host.
 
 A backup is as old as its last run: computers enrolled after it are unknown to the restored
 server and must enroll again; policy changes after it are lost (see below).

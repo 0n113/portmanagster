@@ -11,6 +11,8 @@ portmanagster-server installed. Initialize the server, then start it:
   portmanagster-server --dir /var/lib/portmanagster init --host <DNS name or IP of the server>
   editor /etc/default/portmanagster-server
   systemctl enable --now portmanagster-server
+Daily backups (settings in /etc/default/portmanagster-server-backup):
+  systemctl enable --now portmanagster-server-backup.timer
 MSG
 	fi
 }

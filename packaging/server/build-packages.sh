@@ -42,8 +42,10 @@ for goarch in "${arches[@]}"; do
 		"$root/usr/share/doc/portmanagster-server"
 	(cd "$repo" && CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" go build -trimpath -ldflags "-s -w" \
 		-o "$root/usr/bin/portmanagster-server" ./cmds/portmanagster-server)
-	install -m 0644 "$here/portmanagster-server.service" "$root/usr/lib/systemd/system/"
+	install -m 0644 "$here/portmanagster-server.service" "$here/portmanagster-server-backup.service" \
+		"$here/portmanagster-server-backup.timer" "$root/usr/lib/systemd/system/"
 	install -m 0644 "$here/portmanagster-server.default" "$root/etc/default/portmanagster-server"
+	install -m 0644 "$here/portmanagster-server-backup.default" "$root/etc/default/portmanagster-server-backup"
 	install -m 0644 "$repo/docs/management-server.md" "$repo/LICENSE" "$root/usr/share/doc/portmanagster-server/"
 
 	# .deb
@@ -63,7 +65,7 @@ Description: Management server for portmanagster (Portmaster) computers
  Self-hosted server that enrolls Portmaster computers, sends them signed
  policies, collects their reports and raises alerts.
 CONTROL
-	echo /etc/default/portmanagster-server >"$deb/DEBIAN/conffiles"
+	printf '%s\n' /etc/default/portmanagster-server /etc/default/portmanagster-server-backup >"$deb/DEBIAN/conffiles"
 	install -m 0755 "$here/postinst" "$deb/DEBIAN/postinst"
 	install -m 0755 "$here/prerm" "$deb/DEBIAN/prerm"
 	install -m 0755 "$here/postrm" "$deb/DEBIAN/postrm"
@@ -95,7 +97,9 @@ $(sed -n '/^# BEGIN SHARED/,/^# END SHARED/p' "$here/postinst")
 if [ "\$1" -gt 1 ]; then post_upgrade; else post_install; fi
 
 %preun
-if [ "\$1" -eq 0 ]; then systemctl disable --now portmanagster-server.service >/dev/null 2>&1 || :; fi
+if [ "\$1" -eq 0 ]; then
+	systemctl disable --now portmanagster-server-backup.timer portmanagster-server.service >/dev/null 2>&1 || :
+fi
 
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
@@ -103,7 +107,10 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 %files
 /usr/bin/portmanagster-server
 /usr/lib/systemd/system/portmanagster-server.service
+/usr/lib/systemd/system/portmanagster-server-backup.service
+/usr/lib/systemd/system/portmanagster-server-backup.timer
 %config(noreplace) /etc/default/portmanagster-server
+%config(noreplace) /etc/default/portmanagster-server-backup
 %doc /usr/share/doc/portmanagster-server
 SPEC
 	rpmbuild --quiet --define "_topdir $top" --target "$rpm_arch" -bb "$top/SPECS/portmanagster-server.spec" >/dev/null

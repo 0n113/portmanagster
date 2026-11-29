@@ -1,0 +1,31 @@
+[Unit]
+Description=Backup of the portmanagster management server
+Documentation=https://github.com/0n113/portmanagster/blob/development/docs/management-server.md
+ConditionPathExists=/var/lib/portmanagster/ca.crt
+
+[Service]
+Type=oneshot
+# Settings in /etc/default/portmanagster-server-backup; each ${VAR} is one
+# argument, so commands with spaces need no extra quoting.
+Environment=BACKUP_DIR=/var/backups/portmanagster BACKUP_KEEP=14
+Environment=BACKUP_FILTER= BACKUP_SUFFIX= BACKUP_PIPE=
+EnvironmentFile=-/etc/default/portmanagster-server-backup
+ExecStart=/usr/bin/portmanagster-server --dir /var/lib/portmanagster backup run \
+	--out-dir=${BACKUP_DIR} --keep=${BACKUP_KEEP} \
+	--filter=${BACKUP_FILTER} --suffix=${BACKUP_SUFFIX} --pipe=${BACKUP_PIPE}
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+
+# Root like the server: the data directory is root only. The filter and pipe
+# commands (age, restic) may need the network and their own files, so the
+# file system is only protected below /usr, /boot and /etc.
+NoNewPrivileges=yes
+ProtectSystem=full
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
