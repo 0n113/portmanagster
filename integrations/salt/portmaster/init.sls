@@ -43,4 +43,5 @@ portmaster-ready:
 
 include:
   - .settings
+  - .manage
   - .status

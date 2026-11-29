@@ -95,6 +95,9 @@ Non-goals (for now):
    certificate and of the policy key.
 2. On the client (as root, e.g. through Ansible or the RMM tool once):
    `portmaster-core manage enroll --server https://pm.example.lan:8443 --token ... --server-fp sha256:... --policy-key-fp sha256:...`
+   (or the token in `PORTMASTER_ENROLL_TOKEN` instead of `--token`). The Ansible role
+   (`portmaster_manage_*`), the Salt state `portmaster.manage` and the RMM script
+   `portmaster-enroll` do this and skip computers that are enrolled already.
 3. The client creates its key pair locally (the private key never leaves it), sends a CSR with
    the token; the server checks the token (uses left, not expired), issues a client
    certificate (1 year, renewed automatically at half life) and records the computer.

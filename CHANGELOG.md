@@ -8,6 +8,12 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Enrollment at the management server from the integrations: Ansible role variables
+  `portmaster_manage_*` (collection 0.2.0), Salt state `portmaster.manage` (pillar
+  `portmaster:manage`), RMM scripts `portmaster-enroll.sh` / `.ps1`. Each skips an enrolled
+  computer and refuses one enrolled at another server. `portmaster-core manage enroll` reads
+  the token from `PORTMASTER_ENROLL_TOKEN` when `--token` is not given, so it stays out of the
+  process list and the logs.
 - Enrollment tokens for several computers: `token create --uses N` (up to 1000; also in the
   admin UI), used up after N enrollments or at expiry; `token list` and the UI show the uses.
   Every enrollment is in the audit log (`computer.enroll`, actor `token:ID`).

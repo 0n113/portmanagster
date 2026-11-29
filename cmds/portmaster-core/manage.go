@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +25,12 @@ var (
 	manageOffFP    string
 )
 
+// envEnrollToken is the environment variable that may hold the enrollment
+// token instead of --token.
+const envEnrollToken = "PORTMASTER_ENROLL_TOKEN" //nolint:gosec // The name of a variable, not a credential.
+
+var errNoToken = errors.New("give the enrollment token with --token or in " + envEnrollToken)
+
 var manageCmd = &cobra.Command{
 	Use:   "manage",
 	Short: "Enroll this computer at a portmanagster management server",
@@ -36,9 +43,18 @@ var manageEnrollCmd = &cobra.Command{
 	SilenceUsage:  true,
 	SilenceErrors: true, // main prints the error.
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		token := manageToken
+		if token == "" {
+			// From the environment, so that it is not in the process list
+			// (Ansible, Salt and the RMM scripts pass it this way).
+			token = os.Getenv(envEnrollToken)
+		}
+		if token == "" {
+			return errNoToken
+		}
 		body, err := json.Marshal(map[string]string{
 			"server":       manageServer,
-			"token":        manageToken,
+			"token":        token,
 			"serverFp":     manageServerFP,
 			"policyKeyFp":  manageKeyFP,
 			"offlineKeyFp": manageOffFP,
@@ -101,11 +117,11 @@ var manageLeaveCmd = &cobra.Command{
 func init() {
 	manageCmd.PersistentFlags().StringVar(&syncAPIAddress, "api", corebase.DefaultAPIListenAddress, "address of the Portmaster API")
 	manageEnrollCmd.Flags().StringVar(&manageServer, "server", "", "server URL, e.g. https://pm.example.lan:8443")
-	manageEnrollCmd.Flags().StringVar(&manageToken, "token", "", "one-time enrollment token")
+	manageEnrollCmd.Flags().StringVar(&manageToken, "token", "", "enrollment token (or in the environment variable "+envEnrollToken+")")
 	manageEnrollCmd.Flags().StringVar(&manageServerFP, "server-fp", "", "fingerprint of the server certificate (sha256:...)")
 	manageEnrollCmd.Flags().StringVar(&manageKeyFP, "policy-key-fp", "", "fingerprint of the policy key (sha256:...)")
 	manageEnrollCmd.Flags().StringVar(&manageOffFP, "offline-key-fp", "", "optional: fingerprint of the offline key (sha256:...); then only offline-signed policies are applied")
-	for _, f := range []string{"server", "token", "server-fp", "policy-key-fp"} {
+	for _, f := range []string{"server", "server-fp", "policy-key-fp"} {
 		_ = manageEnrollCmd.MarkFlagRequired(f)
 	}
 	manageCmd.AddCommand(manageEnrollCmd, manageStatusCmd, managePullCmd, manageImportCmd, manageLeaveCmd)

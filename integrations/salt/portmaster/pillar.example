@@ -8,3 +8,10 @@ portmaster:
   settings:                  # becomes the `config:` map of the settings export
     filter:
       askTimeout: 33
+  # Enroll at a management server (state portmaster.manage); values from
+  # `portmanagster-server token create`. Keep the token in an encrypted pillar.
+  # manage:
+  #   server: https://pm.example.lan:8443
+  #   token: <token>
+  #   server_fp: sha256:<server certificate>
+  #   policy_key_fp: sha256:<policy key>

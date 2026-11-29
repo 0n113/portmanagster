@@ -52,6 +52,14 @@
 - name: Run pending restarts
   ansible.builtin.meta: flush_handlers
 
+- name: Wait after a possible restart before enrolling
+  ansible.builtin.include_tasks: wait.yml
+  when: portmaster_manage_server | length > 0
+
+- name: Enroll at the management server
+  ansible.builtin.include_tasks: manage.yml
+  when: portmaster_manage_server | length > 0
+
 - name: Wait again after a possible restart
   ansible.builtin.include_tasks: wait.yml
 

@@ -6,11 +6,21 @@ Scripts wrap `portmaster-core` (must run as root/SYSTEM):
 |---|---|
 | `portmaster-check` | `status --check`; exit 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN (also when the binary is missing) |
 | `portmaster-apply-settings FILE` | `settings import --validate`, then import (merge; `RESET=1` / `-Reset` to replace); non-zero on failure |
+| `portmaster-enroll` | Enroll at a portmanagster management server unless enrolled: Linux env `SERVER`, `TOKEN`, `SERVER_FP`, `POLICY_KEY_FP` (`OFFLINE_KEY_FP`); Windows `-Server`, `-Token`, `-ServerFp`, `-PolicyKeyFp` (`-OfflineKeyFp`) or `PORTMASTER_SERVER`, `PORTMASTER_TOKEN`, ... Exit 0 enrolled (now or before), 1 failed, 2 missing values or enrolled at another server. The token goes to the core in the environment, not on its command line |
 | `portmaster-backup DIR` | `backup create`: settings and all local app profiles to `DIR/portmaster-backup-<host>-<date>/`; keeps the last `KEEP` (default 14) / `-Keep`. Restore with `portmaster-core backup restore <that dir>` |
 
 Linux binary: `/usr/lib/portmaster/portmaster-core` (override with `CORE=`).
 Windows: parameter `-CorePath`, default `$env:ProgramFiles\Portmaster\portmaster-core.exe`.
 **The Windows install path of the core has not been verified**; adjust `-CorePath` if needed.
+
+## Enrollment at the management server
+
+Create one token for the whole rollout, e.g. `portmanagster-server token create --group office
+--valid 8h --uses 50`, and run `portmaster-enroll` on the computers with the printed values; a
+computer that is enrolled already is skipped, so the script can run on every computer of a
+site. Keep the token in the secret store of the RMM tool (Tactical RMM: a script argument
+`{{global.portmaster_token}}` from a global key store value; MeshCentral: a script variable).
+The audit log of the server lists every enrollment with the token ID (`audit`).
 
 ## Tactical RMM
 

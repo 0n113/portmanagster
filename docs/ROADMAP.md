@@ -83,14 +83,9 @@ and container image (done).
 Step 4 ends at one computer and one hand-typed `manage enroll`. A network of 20 to 200 computers
 needs enrollment through the tools of step 1, and a way to retire computers again.
 
-- Enrollment in the Ansible role, the Salt state and the RMM scripts: variables for the server
-  URL, the token and both fingerprints; the task runs `portmaster-core manage enroll` only when
-  `manage status` says `enrolled: false`, and never logs the token. Today none of
-  `integrations/ansible`, `integrations/salt` and `integrations/rmm` knows `manage`.
-  Why: enrolling by hand does not scale past a few computers. Size S. Needs: nothing.
-  Test: Linux VM test with the role against a local `portmanagster-server` (as the step
-  "Management" of `tools/vmtest/linux/smoke.sh` does); `portmaster-enroll.ps1` in the Windows
-  smoke test; a second run changes nothing.
+- Done: enrollment in the Ansible role, the Salt state and the RMM scripts (server URL, token
+  and fingerprints as variables; enrolls only when `manage status` says `enrolled: false`; the
+  token goes to the core in `PORTMASTER_ENROLL_TOKEN` and is never logged).
 - Done: tokens for more than one computer: `token create --uses N` (also in the admin UI), so
   one playbook run or one RMM script enrolls a room of computers with one token that still
   expires. Every enrollment is audited (`computer.enroll`, actor `token:ID`).

@@ -61,3 +61,16 @@ portmaster_backup_dir: "{{ playbook_dir }}/portmaster-backups"
 # (outgoing rules) and/or service_endpoints (incoming rules; also sets blockInbound: false).
 # Rules: "+ <domain|IP|range|*> [TCP/<port>[-<port>]]", first match wins, end with "- *".
 portmaster_app_rules: []
+
+# --- Management server (portmanagster) ---
+# Enroll the host at a management server when it is not enrolled yet. Empty
+# portmaster_manage_server = do nothing. The values come from
+# `portmanagster-server token create` (a token with --uses N enrolls a group
+# of hosts in one run); keep the token in Ansible Vault.
+portmaster_manage_server: ""            # e.g. https://pm.example.lan:8443
+portmaster_manage_token: ""
+portmaster_manage_server_fp: ""         # sha256:...
+portmaster_manage_policy_key_fp: ""     # sha256:...
+portmaster_manage_offline_key_fp: ""    # only with offline signing
+# Fail when the host is enrolled at another server.
+portmaster_manage_fail_on_other_server: true
