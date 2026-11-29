@@ -744,6 +744,54 @@ Example alert rules:
 
 Zabbix and Icinga: see `integrations/rmm/README.md`.
 
+### Limits and load test
+
+`portmanagster-loadtest` simulates enrolled computers: each enrolls with a token, then pulls
+and verifies its policy and sends a report with a full block summary (200 entries, 50 apps,
+about 25 KB) every `--interval`, as the client module does every 5 minutes. Use a test server:
+the computers stay enrolled.
+
+```bash
+portmanagster-server --dir /srv/pm-test group create load
+portmanagster-server --dir /srv/pm-test group block-summary load on
+portmanagster-server --dir /srv/pm-test token create --group load --uses 1000 >tokens   # once per 1000 computers; keep only the tokens, one per line
+portmanagster-server --dir /srv/pm-test serve --listen 127.0.0.1:8443 --metrics-listen 127.0.0.1:9464 &
+portmanagster-loadtest --url https://127.0.0.1:8443 --ca /srv/pm-test/ca.crt --tokens-file tokens \
+  --clients 1000 --interval 5m --duration 15m --metrics-url http://127.0.0.1:9464/metrics --pid $!
+```
+
+The tokens come from `--tokens-file` or `PORTMANAGSTER_LOADTEST_TOKENS`, never from the command
+line. CI runs a small load (`TestRun` in `mgmt/loadtest`: 12 computers, two tokens) with every
+change.
+
+Measured on one laptop (Intel i7-14700HX, 28 threads, NVMe), server and load on the same
+host, every report with a full block summary (the worst case; a real summary has the
+entries of 5 minutes and is usually much smaller):
+
+| Computers | Interval | Requests/s | Errors | Pull p50 / p99 | Report p50 / p99 | Server CPU | Peak memory |
+|---|---|---|---|---|---|---|---|
+| 1,000 | 5 min | 6.7 | 0 | 4 / 9 ms | 6 / 13 ms | 4% of a core | 64 MiB |
+| 5,000 (6,000 enrolled) | 5 min | 33 | 0 | 4 / 11 ms | 6 / 14 ms | 18% of a core | 190 MiB |
+| 5,000 more (11,000 enrolled) | 30 s | 333 | 0 | 15 / 186 ms | 28 / 191 ms | 1.2 cores | 565 MiB |
+
+Enrollment took 1 s for 1,000 and 7 s for 5,000 computers (20 at a time). The last row is
+the load of about 50,000 computers at the 5-minute interval: the server still answers every
+request, but the database is used by one request at a time, so latency grows with the load.
+Plan for up to 10,000 computers per server with full block summaries.
+
+What grows and what is slow, at these numbers:
+
+- **Block summaries** are summed per computer and hour: a computer adds up to 200 rows per hour,
+  about 300 bytes each with the index. 1,000 computers with full summaries add up to
+  60 MB per hour, about 1.4 GB per day, and keep `--block-retention` (30 days) of it. Turn
+  `group block-summary` on only where needed, or lower `--block-retention`.
+- **The page "Blocks" and `blocks`** sum all rows of the selected hours: with 11,000 computers
+  and 2.2 million rows in one hour, `blocks --since 1h` took 15 seconds. In the admin UI the
+  query runs inside the server and holds the database for that time, so pulls and reports
+  wait. Filter by group or computer on large networks (see the roadmap, step 7).
+- **The computer list, the dashboard, the metrics and the silent check** load every computer:
+  a metrics scrape took 9 ms with 1,000, 43 ms with 6,000 and 190 ms with 11,000 computers.
+
 ### Backup
 
 `backup create --out FILE` writes a tar.gz with the database (a consistent copy with
