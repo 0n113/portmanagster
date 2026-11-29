@@ -70,6 +70,9 @@ type Server struct {
 	// Notify gets the raised and resolved alerts, e.g. Webhook.Notify; nil
 	// if there are no notifications.
 	Notify func([]AlertEvent)
+
+	// counters of the client API since the start, for the metrics.
+	counters apiCounters
 }
 
 // CheckSilent raises and resolves the silent alerts and notifies them.
@@ -392,6 +395,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 	})
 	switch {
 	case errors.Is(err, ErrBadToken):
+		s.counters.enrollRefused.Add(1)
 		s.Log.Warn("enrollment with an invalid token", "remote", r.RemoteAddr, "hostname", req.Hostname)
 		writeError(w, http.StatusForbidden, err.Error())
 		return
@@ -404,6 +408,7 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.counters.enrollments.Add(1)
 	s.Log.Info("computer enrolled", "id", c.ID, "hostname", c.Hostname, "group", c.Group, "remote", r.RemoteAddr)
 	offlineKey, err := s.OfflineKey()
 	if err != nil {
@@ -475,6 +480,7 @@ func (s *Server) clientValidity() time.Duration {
 func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authenticate(r)
 	if err != nil {
+		s.counters.denied.Add(1)
 		s.Log.Warn("policy request denied", "remote", r.RemoteAddr, "err", err)
 		writeError(w, http.StatusForbidden, "access denied")
 		return
@@ -496,6 +502,7 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "cannot build policy")
 		return
 	}
+	s.counters.pulls.Add(1)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(signed) //nolint:gosec // Signed JSON policy, served as application/json.
 }
@@ -503,6 +510,7 @@ func (s *Server) handlePolicy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	c, err := s.authenticate(r)
 	if err != nil {
+		s.counters.denied.Add(1)
 		s.Log.Warn("report denied", "remote", r.RemoteAddr, "err", err)
 		writeError(w, http.StatusForbidden, "access denied")
 		return
@@ -541,6 +549,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "cannot store report")
 		return
 	}
+	s.counters.reports.Add(1)
 	events, err := s.Store.EvaluateReport(c, &report, now)
 	if err != nil {
 		s.Log.Error("evaluate alerts", "id", c.ID, "err", err)

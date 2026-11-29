@@ -139,13 +139,12 @@ manager, Ansible and the RMM tools; the server says who is behind.
 The server has backup, restore, packages and an image. What is missing is what an admin needs
 to trust it over years: monitoring, limits that are known, and a plan for a dead host.
 
-- Health and metrics: `portmanagster-server status --check` with the exit codes of
-  `portmaster-core status --check` (database opens, certificates not near their end, last
-  backup, the server answers), and `serve --metrics-listen` with a Prometheus endpoint
-  (computers by state, open alerts by kind, reports per minute, database size, days until
-  the certificates expire). Neither exists today. Size S. Needs: nothing.
-  Test: unit tests; the CI job of `server-image.yml` scrapes the endpoint; check scripts for
-  Zabbix and Icinga next to those in `integrations/rmm/`.
+- Done: health and metrics: `portmanagster-server status --check` (database, CA and server
+  certificate, client certificates due, age of the last backup, the client API answers; exit
+  codes of the Nagios convention) and `serve --metrics-listen` with a Prometheus endpoint
+  (computers by state, policy state and silence, open alerts by kind, client API counters,
+  database size, certificate ends, last backup). Check commands for Zabbix and Icinga in
+  `integrations/rmm/README.md`.
 - Load test and documented limits: a tool that simulates N enrolled clients (enroll, pull,
   report with a full block summary) against one server, run in CI with a small N and by hand
   with 1,000 and 5,000. Publish the numbers (CPU, memory, database growth per day) in

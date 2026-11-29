@@ -223,6 +223,10 @@ portmanagster-server cert status            # CA, server certificate, client cer
 portmanagster-server cert renew-server [--host pm.example.lan --host 192.0.2.10]
 portmanagster-server serve --client-cert-validity 8760h
 
+# Health check and metrics (see "Monitoring").
+portmanagster-server status [--check] [--json] [--max-backup-age 26h] [--url https://127.0.0.1:8443]
+portmanagster-server serve --listen :8443 --metrics-listen 127.0.0.1:9464
+
 # Backup and restore of the data directory (see "Operations").
 portmanagster-server backup create --out pm-backup.tgz      # also while the server runs
 portmanagster-server backup verify pm-backup.tgz
@@ -688,6 +692,57 @@ volume with `podman run --rm -v NEW:/var/lib/portmanagster -v ./pm-backup.tgz:/b
 restore /b.tgz` (the file must be readable by user 65532). Upgrade: back up, then start a new
 container of the new image on the same volume.
 
+### Monitoring
+
+`status` checks the data directory without the running server: the database opens and passes
+SQLite's `quick_check`, the CA and the server certificate are valid for more than 30 days,
+no client certificate passed the renewal point without a renewal, and, with
+`--max-backup-age`, the last `backup create` is younger than that. `--url` also calls the
+client API (`GET /v1/policy-key` over TLS against the CA of the data directory), so it shows
+a server that is down or not reachable. `status --check` prints one line and exits with the
+codes of the Nagios plugin convention, as `portmaster-core status --check`: 0 OK, 1 WARNING,
+2 CRITICAL, 3 UNKNOWN. `--json` prints all checks. It runs as root, like the admin commands:
+
+```bash
+portmanagster-server --dir /var/lib/portmanagster status --check --max-backup-age 26h \
+  --url https://127.0.0.1:8443
+# OK - 6 checks passed
+```
+
+`serve --metrics-listen ADDR` serves Prometheus metrics at `http://ADDR/metrics` (plain
+HTTP, off by default). They hold no keys or tokens but show the size and state of the
+network: listen on localhost or an internal address and let the firewall keep the rest out.
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `portmanagster_computers` | group, state | Enrolled computers, `active` or `revoked` |
+| `portmanagster_computers_policy` | group, policy | Active computers by policy state (current, pending, ...) |
+| `portmanagster_computers_silent` | group | Active computers without contact for the silent time of the group |
+| `portmanagster_client_certs_due` | | Client certificates past the renewal point |
+| `portmanagster_alerts_open` | kind, level | New or acknowledged alerts |
+| `portmanagster_groups`, `portmanagster_tokens_valid` | | Groups, unused enrollment tokens |
+| `portmanagster_enrollments_total`, `_enrollments_refused_total` | | Enrollments since the start, and refused ones (bad token) |
+| `portmanagster_policy_pulls_total`, `_reports_total`, `_requests_denied_total` | | Client API requests since the start |
+| `portmanagster_database_bytes` | | Database and write-ahead log |
+| `portmanagster_cert_expiry_timestamp_seconds` | cert (`ca`, `server`) | End of the certificates |
+| `portmanagster_last_backup_timestamp_seconds` | | Last `backup create` (missing before the first) |
+
+Example alert rules:
+
+```yaml
+- alert: PortmanagsterSilentComputers
+  expr: sum(portmanagster_computers_silent) > 0
+  for: 1h
+- alert: PortmanagsterCertificate
+  expr: portmanagster_cert_expiry_timestamp_seconds - time() < 30 * 86400
+- alert: PortmanagsterBackup
+  expr: time() - portmanagster_last_backup_timestamp_seconds > 26 * 3600
+- alert: PortmanagsterRefusedEnrollments
+  expr: increase(portmanagster_enrollments_refused_total[1h]) > 10
+```
+
+Zabbix and Icinga: see `integrations/rmm/README.md`.
+
 ### Backup
 
 `backup create --out FILE` writes a tar.gz with the database (a consistent copy with
@@ -701,7 +756,8 @@ admin computer and back it up there.
 
 `backup verify FILE` restores the backup into a temporary directory and checks it: hashes,
 required files, the keys and certificates load, and SQLite's integrity check. Run it after
-every backup job, e.g. a systemd timer:
+every backup job, e.g. a systemd timer. `backup create` records its time for `status
+--max-backup-age` and the metrics:
 
 ```bash
 portmanagster-server backup create --out /var/backups/pm-$(date +%F).tgz

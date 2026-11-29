@@ -66,6 +66,24 @@ define command {
 ```
 Icinga 2: use `check_by_ssh` / `nrpe` CheckCommand with `command` set the same way.
 
+## The management server
+
+`portmanagster-server status --check` follows the same convention; run it as root on the
+server (see "Monitoring" in `docs/management-server.md`).
+
+Zabbix (`UserParameter` on the server, with a sudoers entry for the agent user):
+```
+UserParameter=portmanagster.check,sudo /usr/bin/portmanagster-server --dir /var/lib/portmanagster status --check --max-backup-age 26h --url https://127.0.0.1:8443; echo $?
+UserParameter=portmanagster.status,sudo /usr/bin/portmanagster-server --dir /var/lib/portmanagster status --json --max-backup-age 26h
+```
+Zabbix 6.0+ can also scrape `serve --metrics-listen` with an HTTP agent item and the
+"Prometheus pattern" preprocessing step.
+
+NRPE:
+```
+command[check_portmanagster]=sudo /usr/bin/portmanagster-server --dir /var/lib/portmanagster status --check --max-backup-age 26h --url https://127.0.0.1:8443
+```
+
 ## Wazuh
 
 Command monitoring in the agent `ossec.conf`:
