@@ -180,6 +180,7 @@ portmanagster-server computer list          # with policy version and health of 
 portmanagster-server computer show <id>     # last report as JSON
 portmanagster-server computer move <id> lab # gets the policy of the new group with its next pull
 portmanagster-server computer revoke <id>
+portmanagster-server computer export-policy --group office --out DIR   # policy files for computers without a connection
 portmanagster-server blocks [--group office] [--computer <id>] [--app NAME] [--list MAL] [--target DOMAIN] [--since 24h]
 
 # Alerts (see "Alerts and webhook").
@@ -316,6 +317,7 @@ portmaster-core manage enroll --server https://pm.example.lan:8443 --token <toke
   --server-fp sha256:... --policy-key-fp sha256:...
 portmaster-core manage status
 portmaster-core manage pull    # pull and apply now, send a report
+portmaster-core manage import FILE   # apply a policy file (computers without a connection)
 portmaster-core manage leave   # the policy values stay as user settings
 ```
 
@@ -331,6 +333,30 @@ configured; at start it imports the profiles of the stored policy, then pulls ev
 A policy is applied only if its signature matches the pinned policy key, it names this
 computer and its version is not lower than the applied one; otherwise the previous policy
 stays in force (at boot: none, so the user values apply).
+
+### Computers without a connection to the server
+
+For air-gapped networks the policy also travels as a file. The computer is enrolled once
+while it can reach the server (e.g. before it goes into the closed network, or through a
+temporary connection); after that, the server writes its policy into a file and the file is
+carried over (USB stick, data diode):
+
+```bash
+# On the server: one file ID.policy.json per computer (audited as computer.export-policy).
+portmanagster-server computer export-policy --group office --out /media/usb/policies
+portmanagster-server computer export-policy 4d9a82ff... --out /media/usb/policies
+# On the computer, as root:
+portmaster-core manage import /media/usb/policies/4d9a82ff....policy.json
+```
+
+The file is the signed policy a pull returns, so it is checked the same way: the signature of
+the pinned policy key (or the offline key with offline signing), this computer, and a version
+not lower than the applied one; an older or changed file and the file of another computer are
+refused. A file can be imported again. `manage status` shows `lastImport`. The pulls every 5
+minutes keep failing on such a computer (`lastError`); that does not touch the applied policy.
+The computer sends no reports, so the server shows it with the state of its last report and,
+after `group silent-after`, raises the `silent` alert for it; set it to a long time or `0` for such groups.
+Key rotations need a policy file signed while the rotation runs, as with pulls.
 
 The policy values are a layer above the user settings: `settings export` shows the user
 values, `settings export --effective` the values in force. Locked settings cannot be changed
@@ -931,6 +957,7 @@ collected. No data leaves the self-hosted server.
 
 ## Open questions
 
-- Whether clients should also accept a policy from a file (air-gapped networks), signed the
-  same way.
+- Enrollment and reports without any connection (request and response files), for computers
+  that never reach the server; today they are enrolled once over the network and then get
+  policy files (see [Computers without a connection](#computers-without-a-connection-to-the-server)).
 - Name and default port of the server (`portmanagster-server`, 8443 assumed here).
