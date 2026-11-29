@@ -50,7 +50,7 @@ jobs:
           go-version: '^1.27'
 
       - name: Build the context
-        run: packaging/server/build-image.sh --context-only --out -f dist/image/Containerfile dist/image
+        run: packaging/server/build-image.sh --context-only --out dist/image
 
       # No RUN step in the Containerfile, so both architectures build without
       # emulation.
