@@ -1,0 +1,91 @@
+name: Ansible collection
+
+# Lints and builds the collection portmanagster.portmaster from
+# integrations/ansible. A tag ansible-vX.Y.Z (the version in galaxy.yml) also
+# publishes it to Ansible Galaxy when the repository has the secret
+# GALAXY_API_KEY; without the secret the archive is only kept as an artifact.
+
+on:
+  pull_request:
+    paths:
+      - 'integrations/ansible/**'
+      - '.github/workflows/ansible.yml'
+    branches:
+      - development
+      - main
+  push:
+    paths:
+      - 'integrations/ansible/**'
+      - '.github/workflows/ansible.yml'
+    branches:
+      - development
+    tags:
+      - 'ansible-v*'
+
+permissions:
+  contents: read
+
+env:
+  ANSIBLE_CORE: ansible-core==2.19.4
+  ANSIBLE_LINT: ansible-lint==25.9.2
+
+jobs:
+  collection:
+    name: Lint and build the collection
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: integrations/ansible
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "$ANSIBLE_CORE" "$ANSIBLE_LINT"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Lint
+        run: ansible-lint --offline --profile production
+
+      - name: Check the tag against galaxy.yml
+        if: startsWith(github.ref, 'refs/tags/ansible-v')
+        run: |
+          version="$(python3 -c 'import yaml; print(yaml.safe_load(open("galaxy.yml"))["version"])')"
+          if [ "ansible-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $version in galaxy.yml"
+            exit 1
+          fi
+
+      - name: Build
+        run: ansible-galaxy collection build --output-path "$RUNNER_TEMP/dist"
+
+      - name: Install the archive and check a playbook with the role
+        run: |
+          ansible-galaxy collection install -p "$RUNNER_TEMP/collections" "$RUNNER_TEMP"/dist/*.tar.gz
+          cat > "$RUNNER_TEMP/site.yml" <<'YAML'
+          - name: Use the role from the collection
+            hosts: all
+            become: true
+            roles:
+              - role: portmanagster.portmaster.portmaster
+          YAML
+          ANSIBLE_COLLECTIONS_PATH="$RUNNER_TEMP/collections" ANSIBLE_ROLES_PATH="$RUNNER_TEMP/none" \
+            ansible-playbook -i localhost, --syntax-check "$RUNNER_TEMP/site.yml"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ansible-collection
+          path: ${{ runner.temp }}/dist/*.tar.gz
+          if-no-files-found: error
+
+      - name: Publish to Ansible Galaxy
+        if: startsWith(github.ref, 'refs/tags/ansible-v')
+        env:
+          GALAXY_API_KEY: ${{ secrets.GALAXY_API_KEY }}
+        run: |
+          if [ -z "$GALAXY_API_KEY" ]; then
+            echo "::notice::GALAXY_API_KEY is not set: the collection is built but not published"
+            exit 0
+          fi
+          ansible-galaxy collection publish --api-key "$GALAXY_API_KEY" "$RUNNER_TEMP"/dist/*.tar.gz

@@ -2,7 +2,7 @@
 
 | Directory | Contents |
 |---|---|
-| `ansible/` | Ansible role and example playbook: install, settings, profiles, SSH access, health check, backup |
+| `ansible/` | Ansible collection `portmanagster.portmaster` with the role and an example playbook: install, settings, profiles, SSH access, health check, backup |
 | `backup-agents/` | App profiles that let only the backup agent (restic, Borg, UrBackup) reach the backup server |
 | `salt/` | Salt formula: package, service, settings from pillar, status check |
 | `siem/` | Connection export as JSON lines (systemd timer, logrotate) for Wazuh (agent config and rules), Fluent Bit, Loki, Filebeat, Graylog |

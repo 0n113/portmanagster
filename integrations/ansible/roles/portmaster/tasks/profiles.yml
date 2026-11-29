@@ -59,6 +59,8 @@
       loop: "{{ _portmaster_to_import }}"
       loop_control:
         label: "{{ item.dest | basename }}"
+      # Runs only for changed profile files.
+      changed_when: true
 
   rescue:
     # Without the files, the next run copies and imports them again.
@@ -72,4 +74,7 @@
 
     - name: Fail after the failed import
       ansible.builtin.fail:
-        msg: "Importing a profile failed: {{ ansible_failed_result.results | default([]) | selectattr('failed', 'defined') | selectattr('failed') | map(attribute='stderr') | list }}"
+        msg: >-
+          Importing a profile failed:
+          {{ ansible_failed_result.results | default([]) | selectattr('failed', 'defined')
+             | selectattr('failed') | map(attribute='stderr') | list }}

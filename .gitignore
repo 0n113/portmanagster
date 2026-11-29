@@ -71,3 +71,6 @@ windows_kext/test/_testcert/
 windows_kext/test/_out/
 windows_kext/test/_delme/
 _docs_local/
+
+# ansible-lint cache
+.ansible/
