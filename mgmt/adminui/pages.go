@@ -179,12 +179,26 @@ func (ui *UI) loadComputers() ([]*computerRow, map[string]*server.Group, error) 
 		return nil, nil, err
 	}
 	now := ui.now()
+	sameHost := map[string]int{}
+	for _, c := range list {
+		if !c.Revoked && c.Hostname != "" {
+			sameHost[c.Hostname]++
+		}
+	}
 	rows := make([]*computerRow, 0, len(list))
 	for _, c := range list {
-		rows = append(rows, newComputerRow(c, byName[c.Group], now))
+		row := newComputerRow(c, byName[c.Group], now)
+		if !c.Revoked && sameHost[c.Hostname] > 1 {
+			row.Attention = append(row.Attention, attentionSameHost)
+		}
+		rows = append(rows, row)
 	}
 	return rows, byName, nil
 }
+
+// attentionSameHost marks a computer whose host name another active entry
+// has, e.g. an earlier enrollment of a reinstalled computer.
+const attentionSameHost = "host name of another active computer"
 
 func (ui *UI) internalError(w http.ResponseWriter, what string, err error) {
 	ui.log.Error(what, "err", err)
@@ -330,6 +344,9 @@ type computerData struct {
 	Alerts       []*server.Alert
 	// Backup is the backup state, nil if the group has no backup agents.
 	Backup *server.BackupState
+	// SameHost are the other active computers with this host name, oldest
+	// first; the ones enrolled before this one can be replaced by it.
+	SameHost []*server.Computer
 }
 
 func (ui *UI) handleComputer(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +380,16 @@ func (ui *UI) handleComputer(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		ui.internalError(w, "computer", err)
 		return
+	}
+	if !c.Revoked {
+		data.SameHost, err = ui.store.SameHostname(c)
+		if err != nil {
+			ui.internalError(w, "computer", err)
+			return
+		}
+		if len(data.SameHost) > 0 {
+			data.Attention = append(data.Attention, attentionSameHost)
+		}
 	}
 	groups, err := ui.store.Groups()
 	if err != nil {

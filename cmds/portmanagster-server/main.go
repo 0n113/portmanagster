@@ -320,7 +320,7 @@ var tokenRevokeCmd = &cobra.Command{
 	},
 }
 
-var computerCmd = &cobra.Command{Use: "computer", Short: "List, show, move and revoke computers"}
+var computerCmd = &cobra.Command{Use: "computer", Short: "List, show, move, revoke, replace and remove computers"}
 
 var computerMoveCmd = &cobra.Command{
 	Use:   "move ID GROUP",
@@ -351,6 +351,12 @@ var computerListCmd = &cobra.Command{
 			for _, g := range groups {
 				byName[g.Name] = g
 			}
+			sameHost := map[string]int{}
+			for _, c := range list {
+				if !c.Revoked {
+					sameHost[c.Hostname]++
+				}
+			}
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "ID\tHOSTNAME\tGROUP\tOS\tVERSION\tLAST SEEN\tPOLICY\tHEALTH\tSTATE")
 			for _, c := range list {
@@ -359,8 +365,12 @@ var computerListCmd = &cobra.Command{
 					seen = c.LastSeen.Format(time.DateTime) + " UTC"
 				}
 				state := "active"
-				if c.Revoked {
+				switch {
+				case c.Revoked:
 					state = "revoked"
+				case sameHost[c.Hostname] > 1 && c.Hostname != "":
+					// See "computer replace".
+					state = "active, host name twice"
 				}
 				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
 					c.ID, c.Hostname, c.Group, c.OS, c.CoreVersion, seen, policyState(c, byName[c.Group]), server.Health(c), state)

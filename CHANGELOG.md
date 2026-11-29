@@ -8,6 +8,12 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Removing and replacing computers on the management server: `computer remove ID` deletes a
+  revoked computer with its alerts, block summaries, apps and backup state; `computer replace
+  OLD NEW` revokes an older entry with the same host name (e.g. after a reinstall). Entries
+  with the same host name are marked in `computer list`, on the dashboard, in the enroll audit
+  entry, and the computer page offers "Replace by this computer"; a revoked computer has
+  "Remove computer".
 - Enrollment at the management server from the integrations: Ansible role variables
   `portmaster_manage_*` (collection 0.2.0), Salt state `portmaster.manage` (pillar
   `portmaster:manage`), RMM scripts `portmaster-enroll.sh` / `.ps1`. Each skips an enrolled

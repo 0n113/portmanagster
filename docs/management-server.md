@@ -186,6 +186,8 @@ portmanagster-server computer list          # with policy version and health of 
 portmanagster-server computer show <id>     # last report as JSON
 portmanagster-server computer move <id> lab # gets the policy of the new group with its next pull
 portmanagster-server computer revoke <id>
+portmanagster-server computer replace <old> <new>   # same host name, <new> enrolled later: revokes <old>
+portmanagster-server computer remove <id>   # a revoked computer, with its alerts, blocks, apps and backup state
 portmanagster-server computer export-policy --group office --out DIR   # policy files for computers without a connection
 portmanagster-server blocks [--group office] [--computer <id>] [--app NAME] [--list MAL] [--target DOMAIN] [--since 24h]
 
@@ -311,6 +313,8 @@ Write actions (C3, role admin), with the same validation as the command line (sh
 | `token revoke` | Tokens: "Revoke" on a token with uses left |
 | `computer move` | Computer: "Move to group" |
 | `computer revoke` | Computer: "Revoke computer" |
+| `computer replace` | Computer: "Same host name" with "Replace by this computer" on the newer entry |
+| `computer remove` | Computer: "Remove computer" on a revoked computer |
 
 Removing, revoking and deleting ask for confirmation. Accounts (`admin`), `init`,
 `fingerprints` and `audit` stay on the command line.
@@ -339,6 +343,19 @@ configured; at start it imports the profiles of the stored policy, then pulls ev
 A policy is applied only if its signature matches the pinned policy key, it names this
 computer and its version is not lower than the applied one; otherwise the previous policy
 stays in force (at boot: none, so the user values apply).
+
+### Reinstalled and scrapped computers
+
+A reinstalled computer enrolls again and gets a new entry; the old one stays and turns
+`silent`. Entries with the same host name are marked: `computer list` shows `active, host
+name twice`, the dashboard lists them as needing attention, the enrollment in the audit log
+names the other entries, and the computer page of the newer one offers "Replace by this
+computer". Replacing (`computer replace OLD NEW`) revokes the older entry (refused when NEW was
+enrolled before OLD, so swapped arguments cannot revoke the computer in use); its open
+alerts are resolved by the next check. `computer remove ID` deletes a revoked computer with
+its alerts, block summaries, apps and backup state, e.g. a scrapped one; the audit log keeps
+its entries. Only revoked computers can be removed, so a certificate in use never loses its
+record by mistake.
 
 ### Computers without a connection to the server
 

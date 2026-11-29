@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -187,5 +188,92 @@ func TestMultiUseToken(t *testing.T) {
 	}
 	if err = s.Enroll(token, &Computer{Hostname: "pc-6"}, now, issue); !errors.Is(err, ErrBadToken) { //nolint:noinlineerr // Table of checks.
 		t.Fatalf("revoked token: %v", err)
+	}
+}
+
+func TestReplaceAndRemoveComputer(t *testing.T) {
+	t.Parallel()
+	s, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	now := time.Unix(1_800_000_000, 0)
+	if err = s.CreateGroup("a", now); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	token, _ := s.CreateTokenUses("a", 2*time.Hour, 3, now)
+	issue := func(string) (string, error) { return "fp", nil }
+	enroll := func(host string, at time.Time) *Computer {
+		t.Helper()
+		c := &Computer{Hostname: host, OS: "linux"}
+		if err := s.Enroll(token, c, at, issue); err != nil { //nolint:noinlineerr // Test setup.
+			t.Fatal(err)
+		}
+		return c
+	}
+	old := enroll("pc-1", now)
+	other := enroll("pc-2", now.Add(time.Second))
+	reinstalled := enroll("pc-1", now.Add(time.Hour))
+
+	same, err := s.SameHostname(reinstalled)
+	if err != nil || len(same) != 1 || same[0].ID != old.ID {
+		t.Fatalf("same host name: %v %v", same, err)
+	}
+	if same, _ = s.SameHostname(other); len(same) != 0 { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("pc-2 has no twin: %v", same)
+	}
+	log, _ := s.AuditLog(time.Time{}, 1)
+	if !strings.Contains(log[0].Detail, "same host name as "+old.ID) {
+		t.Fatalf("enroll audit: %q", log[0].Detail)
+	}
+
+	// An open alert of the old entry, to be removed with it.
+	if _, err = s.raise(old.ID, AlertSilent, "", LevelWarning, "silent", 1, now); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+
+	// Replace needs two entries with the same host name.
+	for _, pair := range [][2]string{{old.ID, other.ID}, {old.ID, old.ID}} {
+		if err = s.ReplaceComputer(pair[0], pair[1]); !errors.Is(err, ErrNotSameHost) { //nolint:noinlineerr // Table of checks.
+			t.Fatalf("replace %v: %v", pair, err)
+		}
+	}
+	if err = s.ReplaceComputer(reinstalled.ID, old.ID); !errors.Is(err, ErrReplaceOlder) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("replace the newer entry by the older one: %v", err)
+	}
+	if err = s.ReplaceComputer("nope", reinstalled.ID); !errors.Is(err, ErrNotFound) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("replace unknown: %v", err)
+	}
+	// Remove needs a revoked computer.
+	if _, err = s.RemoveComputer(old.ID); !errors.Is(err, ErrNotRevoked) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("remove active: %v", err)
+	}
+	if err = s.ReplaceComputer(old.ID, reinstalled.ID); err != nil { //nolint:noinlineerr // Table of checks.
+		t.Fatal(err)
+	}
+	if c, _ := s.Computer(old.ID); !c.Revoked {
+		t.Fatal("the replaced computer must be revoked")
+	}
+	if same, _ = s.SameHostname(reinstalled); len(same) != 0 { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("revoked twin still listed: %v", same)
+	}
+	removed, err := s.RemoveComputer(old.ID)
+	if err != nil || removed.Hostname != "pc-1" {
+		t.Fatalf("remove: %v %v", removed, err)
+	}
+	if _, err = s.Computer(old.ID); !errors.Is(err, ErrNotFound) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("removed computer still there: %v", err)
+	}
+	alerts, _ := s.Alerts(AlertFilter{Computer: old.ID})
+	if len(alerts) != 0 {
+		t.Fatalf("alerts of the removed computer: %v", alerts)
+	}
+	if _, err = s.RemoveComputer(old.ID); !errors.Is(err, ErrNotFound) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("remove twice: %v", err)
+	}
+	list, _ := s.Computers()
+	if len(list) != 2 {
+		t.Fatalf("computers left: %d", len(list))
 	}
 }

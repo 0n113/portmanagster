@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -529,9 +530,27 @@ func (s *Store) Enroll(token string, c *Computer, now time.Time, issue func(id s
 	if err != nil {
 		return err
 	}
+	detail := fmt.Sprintf("%s, group %s, use %d of %d", c.Hostname, c.Group, enrolled, uses)
+	// Earlier enrollments of the same host (e.g. reinstalled) can be
+	// replaced on the computer page or with "computer replace".
+	var same []string
+	if c.Hostname != "" {
+		err = sqlitex.Execute(s.conn, `SELECT id FROM computers WHERE hostname = ? AND id != ? AND revoked = 0 ORDER BY enrolled, id`, &sqlitex.ExecOptions{
+			Args: []any{c.Hostname, c.ID},
+			ResultFunc: func(stmt *sqlite.Stmt) error {
+				same = append(same, stmt.ColumnText(0))
+				return nil
+			},
+		})
+		if err != nil {
+			return err
+		}
+	}
+	if len(same) > 0 {
+		detail += ", same host name as " + strings.Join(same, " ")
+	}
 	err = s.exec(`INSERT INTO audit (time, actor, action, object, detail) VALUES (?, ?, ?, ?, ?)`,
-		now.Unix(), "token:"+hash[:12], "computer.enroll", c.ID,
-		fmt.Sprintf("%s, group %s, use %d of %d", c.Hostname, c.Group, enrolled, uses))
+		now.Unix(), "token:"+hash[:12], "computer.enroll", c.ID, detail)
 	if err != nil {
 		return err
 	}

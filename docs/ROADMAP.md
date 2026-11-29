@@ -89,12 +89,9 @@ needs enrollment through the tools of step 1, and a way to retire computers agai
 - Done: tokens for more than one computer: `token create --uses N` (also in the admin UI), so
   one playbook run or one RMM script enrolls a room of computers with one token that still
   expires. Every enrollment is audited (`computer.enroll`, actor `token:ID`).
-- Removing and replacing computers: `computer remove ID` (today there is only `revoke`, and a
-  revoked computer stays in every list for ever), and a notice on enrollment when the host name
-  is already known, with "replace" in the UI: the old entry is revoked and its alerts closed.
-  Why: reinstalled and scrapped computers otherwise pile up as `silent` alerts. Size M.
-  Test: unit tests in `mgmt/server`; UI test in `mgmt/adminui`; VM test: enroll, reinstall the
-  state directory, enroll again, one computer in `computer list`.
+- Done: removing and replacing computers: `computer remove ID` for revoked computers, and
+  `computer replace OLD NEW` / "Replace by this computer" for entries with the same host name
+  (marked in the list, on the dashboard and in the enroll audit entry).
 - Offline enrollment (follow-up to the policy files for air-gapped networks): the client
   writes a request file (CSR and host data), `portmanagster-server computer enroll-file` signs
   it and writes a bundle with the certificate, the pinned keys and the first signed policy,

@@ -15,6 +15,40 @@
   <dt>Certificate</dt><dd><code class="wrap">{{.CertFP}}</code></dd>
 </dl>
 
+{{if .SameHost}}
+<h2>Same host name</h2>
+<p>Other active entries have the host name {{.Hostname}}, e.g. from an enrollment before a reinstall. An entry that no longer reports can be replaced by this one: it is revoked, and can be removed later.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Computer</th><th>Group</th><th>Enrolled</th><th>Last seen</th>{{if $.CanWrite}}<th></th>{{end}}</tr></thead>
+  <tbody>
+  {{$this := .}}
+  {{range .SameHost}}
+  <tr>
+    <td><a href="/computers/{{.ID | pathEscape}}"><code>{{.ID}}</code></a></td>
+    <td>{{.Group}}</td>
+    <td>{{datetime .Enrolled}}</td>
+    <td>{{ago $.Now .LastSeen}}</td>
+    {{if $.CanWrite}}<td>{{if .Enrolled.Before $this.Enrolled}}
+      <form method="post" action="/computers/{{.ID | pathEscape}}/replace" data-confirm="Revoke {{.ID}} and keep this computer?">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="by" value="{{$this.ID}}">
+        <button type="submit" class="link danger-link">Replace by this computer</button>
+      </form>{{end}}</td>{{end}}
+  </tr>
+  {{end}}
+  </tbody>
+</table></div>
+{{end}}
+
+{{if and $.CanWrite .Revoked}}
+<div class="actions">
+  <form method="post" action="/computers/{{.ID | pathEscape}}/remove" data-confirm="Remove {{or .Hostname .ID}} with its alerts, block summaries and backup state? The audit log keeps its entries.">
+    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit" class="danger">Remove computer</button>
+  </form>
+</div>
+{{end}}
+
 {{if and $.CanWrite (not .Revoked)}}
 <div class="actions">
   {{if .OtherGroups}}
