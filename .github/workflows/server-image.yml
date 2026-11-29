@@ -1,0 +1,98 @@
+name: Server image
+
+# Builds the container image of portmanagster-server for amd64 and arm64 and
+# runs the amd64 image: init, serve, a client and an admin request, backup and
+# restore into a new volume. workflow_dispatch with a tag also pushes the image
+# to ghcr.io/<owner>/portmanagster-server:<tag> (and :latest).
+
+on:
+  pull_request:
+    paths:
+      - 'cmds/portmanagster-server/**'
+      - 'mgmt/**'
+      - 'packaging/server/**'
+      - '.github/workflows/server-image.yml'
+    branches:
+      - development
+      - main
+  push:
+    paths:
+      - 'cmds/portmanagster-server/**'
+      - 'mgmt/**'
+      - 'packaging/server/**'
+      - '.github/workflows/server-image.yml'
+    branches:
+      - development
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.1.0) to build and push to ghcr.io'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    name: Build server image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '^1.27'
+
+      - name: Build the context
+        run: packaging/server/build-image.sh --context-only --out dist/image
+
+      # No RUN step in the Containerfile, so both architectures build without
+      # emulation.
+      - name: Build both architectures
+        run: |
+          docker buildx create --use --name pms
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg "VERSION=${VERSION}" dist/image
+          docker buildx build --platform linux/amd64 --load \
+            --build-arg "VERSION=${VERSION}" -t portmanagster-server:ci dist/image
+        env:
+          VERSION: ${{ inputs.tag || github.sha }}
+
+      - name: Run the image
+        run: |
+          set -eux
+          I=portmanagster-server:ci
+          docker run --rm -v pms:/var/lib/portmanagster "$I" init --host 127.0.0.1
+          docker run --rm -v pms:/var/lib/portmanagster "$I" group create office
+          docker run -d --name pms -v pms:/var/lib/portmanagster \
+            -p 127.0.0.1:8443:8443 -p 127.0.0.1:8444:8444 "$I"
+          for _ in $(seq 30); do curl -sk -o /dev/null https://127.0.0.1:8443/ && break; sleep 1; done
+          # The client API answers over TLS, the admin UI sends to its login.
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8443/)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8444/)" = 303
+          docker exec pms /usr/bin/portmanagster-server --dir /var/lib/portmanagster token create --group office \
+            --url https://127.0.0.1:8443 | grep -q 'manage enroll'
+          docker exec pms /usr/bin/portmanagster-server --dir /var/lib/portmanagster backup create --out - >backup.tgz
+          docker run --rm -v "$PWD/backup.tgz:/backup.tgz:ro" "$I" backup verify /backup.tgz
+          docker run --rm -v pms-restore:/var/lib/portmanagster -v "$PWD/backup.tgz:/backup.tgz:ro" "$I" \
+            restore /backup.tgz
+          test "$(docker run --rm -v pms:/var/lib/portmanagster "$I" fingerprints)" = \
+            "$(docker run --rm -v pms-restore:/var/lib/portmanagster "$I" fingerprints)"
+          docker rm -f pms
+
+      - name: Push to ghcr.io
+        if: inputs.tag != ''
+        run: |
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/portmanagster-server"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            --build-arg "VERSION=${TAG}" -t "${image}:${TAG}" -t "${image}:latest" dist/image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}

@@ -8,6 +8,10 @@ pre-releases carry a `-rcN` suffix.
 ## [Unreleased]
 
 ### Added
+- Container image of portmanagster-server (`packaging/server/Containerfile`,
+  `build-image.sh`): the static binary on an empty base, non-root (65532), data directory as
+  volume; CI builds it for amd64 and arm64 and runs init, serve, backup and restore in it; a
+  manual run with a tag pushes it to ghcr.io.
 - Wazuh dashboard "Portmaster" (`integrations/siem/wazuh/dashboards/portmaster.ndjson`, 12
   visualizations of the alerts of the Portmaster rules), with a container test against Wazuh
   4.14.1 (manager, indexer, dashboard).
@@ -150,6 +154,8 @@ pre-releases carry a `-rcN` suffix.
   `portmaster_app_rules` writes and imports such rule profiles per host.
 
 ### Fixed
+- `portmanagster-server restore` into an existing empty directory failed when the directory
+  could not be removed (a mount point, e.g. a container volume); it is now kept and filled.
 - integrations/siem README: an agent needs `logcollector.remote_commands=1` (not
   `wazuh_command.remote_commands`) for the status check pushed in `agent.conf`.
 - With a locked filter list setting, the built-in system resolver profile could not be saved
