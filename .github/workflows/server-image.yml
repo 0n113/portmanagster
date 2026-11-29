@@ -50,7 +50,7 @@ jobs:
           go-version: '^1.27'
 
       - name: Build the context
-        run: packaging/server/build-image.sh --context-only --out dist/image
+        run: packaging/server/build-image.sh --context-only --out -f dist/image/Containerfile dist/image
 
       # No RUN step in the Containerfile, so both architectures build without
       # emulation.
@@ -58,9 +58,9 @@ jobs:
         run: |
           docker buildx create --use --name pms
           docker buildx build --platform linux/amd64,linux/arm64 \
-            --build-arg "VERSION=${VERSION}" dist/image
+            --build-arg "VERSION=${VERSION}" -f dist/image/Containerfile dist/image
           docker buildx build --platform linux/amd64 --load \
-            --build-arg "VERSION=${VERSION}" -t portmanagster-server:ci dist/image
+            --build-arg "VERSION=${VERSION}" -t portmanagster-server:ci -f dist/image/Containerfile dist/image
         env:
           VERSION: ${{ inputs.tag || github.sha }}
 
@@ -92,7 +92,7 @@ jobs:
           echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/portmanagster-server"
           docker buildx build --platform linux/amd64,linux/arm64 --push \
-            --build-arg "VERSION=${TAG}" -t "${image}:${TAG}" -t "${image}:latest" dist/image
+            --build-arg "VERSION=${TAG}" -t "${image}:${TAG}" -t "${image}:latest" -f dist/image/Containerfile dist/image
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}

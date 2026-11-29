@@ -72,6 +72,6 @@ echo "context: $out"
 if ((build)); then
 	engine="$(command -v podman || command -v docker)"
 	arch="$(go env GOARCH)"
-	"$engine" build --platform "linux/$arch" --build-arg "VERSION=$version" -t "$tag" "$out"
+	"$engine" build --platform "linux/$arch" --build-arg "VERSION=$version" -f "$out/Containerfile" -t "$tag" "$out"
 	echo "image: $tag ($arch, $version)"
 fi
