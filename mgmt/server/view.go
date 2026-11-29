@@ -30,6 +30,19 @@ type Token struct {
 	Created time.Time `json:"created"`
 	Expires time.Time `json:"expires"`
 	Used    bool      `json:"used"`
+	// Uses is the number of computers the token may enroll, Enrolled the
+	// number it enrolled.
+	Uses     int `json:"uses"`
+	Enrolled int `json:"enrolled"`
+}
+
+// UseCount shows the uses of a multi-use token, e.g. "2/10"; empty for a
+// one-time token.
+func (t *Token) UseCount() string {
+	if t.Uses <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("%d/%d", t.Enrolled, t.Uses)
 }
 
 // Status of the token at the given time: "used", "expired" or "valid".
@@ -49,7 +62,7 @@ func (s *Store) Tokens() ([]*Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var list []*Token
-	err := sqlitex.Execute(s.conn, `SELECT hash, grp, created, expires, used FROM tokens ORDER BY created DESC, hash`, &sqlitex.ExecOptions{
+	err := sqlitex.Execute(s.conn, `SELECT hash, grp, created, expires, used, uses, enrolled FROM tokens ORDER BY created DESC, hash`, &sqlitex.ExecOptions{
 		ResultFunc: func(stmt *sqlite.Stmt) error {
 			list = append(list, &Token{
 				ID:      stmt.ColumnText(0)[:12],
@@ -57,6 +70,9 @@ func (s *Store) Tokens() ([]*Token, error) {
 				Created: time.Unix(stmt.ColumnInt64(2), 0),
 				Expires: time.Unix(stmt.ColumnInt64(3), 0),
 				Used:    stmt.ColumnInt64(4) != 0,
+				// Small numbers, see MaxTokenUses.
+				Uses:     int(stmt.ColumnInt64(5)),
+				Enrolled: int(stmt.ColumnInt64(6)),
 			})
 			return nil
 		},

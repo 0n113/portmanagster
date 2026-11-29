@@ -123,3 +123,69 @@ func TestParse(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiUseToken(t *testing.T) {
+	t.Parallel()
+	s, err := OpenStore(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	now := time.Unix(1_800_000_000, 0)
+	if err = s.CreateGroup("a", now); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	for _, uses := range []int{0, -1, MaxTokenUses + 1} {
+		if _, err = s.CreateTokenUses("a", time.Hour, uses, now); !errors.Is(err, ErrTokenUses) { //nolint:noinlineerr // Table of checks.
+			t.Fatalf("uses %d: %v", uses, err)
+		}
+	}
+	token, err := s.CreateTokenUses("a", time.Hour, 3, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := func(string) (string, error) { return "fp", nil }
+	for i := range 3 {
+		c := &Computer{Hostname: "pc-" + string(rune('1'+i)), OS: "linux"}
+		if err = s.Enroll(token, c, now, issue); err != nil { //nolint:noinlineerr // Table of checks.
+			t.Fatalf("use %d: %v", i+1, err)
+		}
+		tokens, _ := s.Tokens()
+		if tokens[0].Enrolled != i+1 || tokens[0].Uses != 3 || tokens[0].Used != (i == 2) {
+			t.Fatalf("after use %d: %+v", i+1, tokens[0])
+		}
+	}
+	if err = s.Enroll(token, &Computer{Hostname: "pc-4"}, now, issue); !errors.Is(err, ErrBadToken) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("fourth use: %v", err)
+	}
+	tokens, _ := s.Tokens()
+	if tokens[0].Status(now) != "used" || tokens[0].UseCount() != "3/3" {
+		t.Fatalf("token after all uses: %+v %s", tokens[0], tokens[0].Status(now))
+	}
+	list, _ := s.Computers()
+	if len(list) != 3 {
+		t.Fatalf("computers: %d", len(list))
+	}
+	log, _ := s.AuditLog(time.Time{}, 10)
+	if len(log) != 3 || log[0].Action != "computer.enroll" || log[0].Actor != "token:"+tokens[0].ID {
+		t.Fatalf("audit: %+v", log[0])
+	}
+
+	// An expired multi-use token enrolls nobody; a partly used one can be
+	// revoked.
+	token, _ = s.CreateTokenUses("a", time.Hour, 5, now)
+	if err = s.Enroll(token, &Computer{Hostname: "late"}, now.Add(2*time.Hour), issue); !errors.Is(err, ErrBadToken) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("expired: %v", err)
+	}
+	token, _ = s.CreateTokenUses("a", time.Hour, 5, now.Add(time.Second))
+	if err = s.Enroll(token, &Computer{Hostname: "pc-5"}, now, issue); err != nil { //nolint:noinlineerr // Test setup.
+		t.Fatal(err)
+	}
+	tokens, _ = s.Tokens()
+	if _, err = s.RevokeToken(tokens[0].ID); err != nil { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("revoke a partly used token: %v", err)
+	}
+	if err = s.Enroll(token, &Computer{Hostname: "pc-6"}, now, issue); !errors.Is(err, ErrBadToken) { //nolint:noinlineerr // Table of checks.
+		t.Fatalf("revoked token: %v", err)
+	}
+}

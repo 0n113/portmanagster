@@ -30,6 +30,7 @@ var (
 	listenAddr string
 	tokenGroup string
 	tokenValid time.Duration
+	tokenUses  int
 	lockKeys   []string
 	lockAll    bool
 	serverURL  string
@@ -234,13 +235,17 @@ var tokenCmd = &cobra.Command{Use: "token", Short: "Manage enrollment tokens"}
 
 var tokenCreateCmd = &cobra.Command{
 	Use:   "create",
-	Short: "Create a one-time enrollment token for a group and print the enroll command",
+	Short: "Create an enrollment token for a group (one use, or --uses N) and print the enroll command",
 	Args:  cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
 		var token string
-		err := audited("token.create", tokenGroup, "valid "+tokenValid.String(), func(s *server.Store) error {
+		detail := "valid " + tokenValid.String()
+		if tokenUses != 1 {
+			detail += fmt.Sprintf(", %d uses", tokenUses)
+		}
+		err := audited("token.create", tokenGroup, detail, func(s *server.Store) error {
 			var err error
-			token, err = s.CreateToken(tokenGroup, tokenValid, time.Now())
+			token, err = s.CreateTokenUses(tokenGroup, tokenValid, tokenUses, time.Now())
 			return err
 		})
 		if err != nil {
@@ -255,7 +260,11 @@ var tokenCreateCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		_, _ = fmt.Fprintf(os.Stdout, "token (valid %s, one use): %s\n\nOn the client, as root:\n", tokenValid, token)
+		uses := "one use"
+		if tokenUses != 1 {
+			uses = fmt.Sprintf("%d uses", tokenUses)
+		}
+		_, _ = fmt.Fprintf(os.Stdout, "token (valid %s, %s): %s\n\nOn the client, as root:\n", tokenValid, uses, token)
 		_, _ = fmt.Fprintf(os.Stdout, "  portmaster-core manage enroll --server %s --token %s \\\n    --server-fp %s \\\n    --policy-key-fp %s",
 			serverURL, token, certFP, keyFP)
 		offline, err := srv.OfflineKey()
@@ -276,7 +285,7 @@ var tokenCreateCmd = &cobra.Command{
 
 var tokenListCmd = &cobra.Command{
 	Use:   useList,
-	Short: "List the enrollment tokens (ID, group, expiry, state)",
+	Short: "List the enrollment tokens (ID, group, expiry, uses, state)",
 	Args:  cobra.NoArgs,
 	RunE: func(_ *cobra.Command, _ []string) error {
 		return withStore(func(s *server.Store) error {
@@ -286,10 +295,10 @@ var tokenListCmd = &cobra.Command{
 			}
 			now := time.Now()
 			w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "ID\tGROUP\tCREATED (UTC)\tEXPIRES (UTC)\tSTATE")
+			_, _ = fmt.Fprintln(w, "ID\tGROUP\tCREATED (UTC)\tEXPIRES (UTC)\tUSES\tSTATE")
 			for _, t := range list {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.Group,
-					t.Created.UTC().Format(time.DateTime), t.Expires.UTC().Format(time.DateTime), t.Status(now))
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d/%d\t%s\n", t.ID, t.Group,
+					t.Created.UTC().Format(time.DateTime), t.Expires.UTC().Format(time.DateTime), t.Enrolled, t.Uses, t.Status(now))
 			}
 			return w.Flush()
 		})
@@ -402,6 +411,7 @@ func init() {
 	tokenCreateCmd.Flags().StringVar(&tokenGroup, "group", "", "group of the computer (required)")
 	_ = tokenCreateCmd.MarkFlagRequired("group")
 	tokenCreateCmd.Flags().DurationVar(&tokenValid, "valid", 24*time.Hour, "validity of the token")
+	tokenCreateCmd.Flags().IntVar(&tokenUses, "uses", 1, fmt.Sprintf("number of computers the token may enroll (1 to %d)", server.MaxTokenUses))
 	tokenCreateCmd.Flags().StringVar(&serverURL, "url", "https://<server>:8443", "server URL for the printed enroll command")
 
 	groupCmd.AddCommand(groupCreateCmd, groupSetCmd, groupProfilesCmd, groupRulesCmd, groupListCmd, groupDeleteCmd)
